@@ -1,0 +1,311 @@
+"""Rendering tests for potd/figures.py.
+
+Structure, not appearance: that a figure carries the series, boxes and reference lines the paper's
+version carries, and that a phase which did not measure something is *reported* as skipped rather
+than dropped. Synthetic rows throughout -- no training, no result files, milliseconds.
+"""
+
+from __future__ import annotations
+
+import matplotlib
+import pytest
+
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt  # noqa: E402
+
+from potd import figures as fig_mod  # noqa: E402
+from potd import report  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _close_figures():
+    yield
+    plt.close("all")
+
+
+def _disp_rows(labels=("A", "glued"), m=6):
+    rows = []
+    for label in labels:
+        rows.append({"transcript": label, "checkpoint": 0, "segment": None,
+                     "displacement": float("nan"), "displacement_per_lr": float("nan")})
+        for i in range(1, m + 1):
+            spike = 50.0 if (label == "glued" and i == 4) else 1.0 + 0.1 * i
+            rows.append({"transcript": label, "checkpoint": i, "segment": i,
+                         "displacement": spike, "displacement_per_lr": spike * 1000})
+    return rows
+
+
+def _matrix_rows(transcript="A", m=4, kind="delta_M", diagonal=True):
+    matrix, diag = [], []
+    for i in range(1, m + 1):
+        row = {"transcript": transcript, "segment": i, "kind": kind, "W0": float("nan")}
+        for j in range(1, m + 1):
+            row[f"W{j}"] = 1.0 if (j == i and diagonal) else 0.1
+        matrix.append(row)
+        peak = i if diagonal else 1
+        diag.append({"transcript": transcript, "segment": i, "kind": kind,
+                     "argmax_checkpoint": peak, "hit": diagonal})
+    return matrix, diag
+
+
+# -- series and reference lines ----------------------------------------------------------
+
+def test_displacement_x_axis_is_labelled_by_checkpoint_like_the_paper():
+    """The paper indexes these plots by checkpoint and never uses "segment" as an axis label.
+
+    Same positions either way -- R(W_{i-1}, Pi_i) -> W_i makes segment i the interval ending at
+    checkpoint i -- but the label has to match the article for the plots to be comparable.
+    """
+    ax = fig_mod.displacement_figure(_disp_rows()).axes[0]
+    assert "checkpoint" in ax.get_xlabel()
+    assert "segment" not in ax.get_xlabel()
+
+
+def test_displacement_draws_one_line_per_transcript():
+    ax = fig_mod.displacement_figure(_disp_rows()).axes[0]
+    assert {line.get_label() for line in ax.get_lines() if not line.get_label().startswith("_")} \
+        == {"A", "glued"}
+
+
+def test_displacement_drops_the_w0_row_that_has_no_segment():
+    """Checkpoint 0 has no predecessor, so it has no displacement and must not be plotted."""
+    ax = fig_mod.displacement_figure(_disp_rows(m=6)).axes[0]
+    line = next(l for l in ax.get_lines() if l.get_label() == "A")
+    assert list(line.get_xdata()) == [1, 2, 3, 4, 5, 6]
+
+
+def test_displacement_marks_the_attacked_segment():
+    rows = _disp_rows(labels=("A", "seg4-same_dist"))
+    plain = fig_mod.displacement_figure(rows).axes[0]
+    marked = fig_mod.displacement_figure(rows, attacked={"seg4-same_dist": 4}).axes[0]
+    assert len(marked.get_lines()) == len(plain.get_lines()) + 1
+
+
+def test_displacement_normalize_lr_plots_the_other_column():
+    rows = _disp_rows(labels=("A",))
+    raw = fig_mod.displacement_figure(rows).axes[0].get_lines()[0].get_ydata()
+    per_lr = fig_mod.displacement_figure(rows, normalize_lr=True).axes[0].get_lines()[0].get_ydata()
+    assert list(per_lr) == [y * 1000 for y in raw]
+
+
+def test_val_loss_plots_the_recomputed_value_not_the_claim():
+    """A Prover's reported metric is a claim; the figure must show what the Verifier recomputed."""
+    rows = [{"transcript": "A", "checkpoint": j, "segment": j,
+             "val_loss_recomputed": 10.0 - j, "val_loss_claimed": 0.0} for j in range(4)]
+    ys = fig_mod.val_loss_figure(rows).axes[0].get_lines()[0].get_ydata()
+    assert list(ys) == [10.0, 9.0, 8.0, 7.0]
+
+
+def _retraining_points(ax):
+    """(checkpoint, y) of every marker drawn, with the per-condition dodge rounded back off."""
+    return sorted((round(float(x)), float(y)) for line in ax.get_lines()
+                  if line.get_marker() == "o"
+                  for x, y in zip(line.get_xdata(), line.get_ydata()))
+
+
+def test_retraining_draws_epsilon_and_separates_honest_from_tampered():
+    rows = [
+        {"transcript": "A", "segment": 1, "replicate": 0, "eq1_error": 0.0,
+         "role": "epsilon_calibration"},
+        {"transcript": "glued", "segment": 5, "replicate": 0, "eq1_error": 1.9,
+         "role": "glue_point"},
+        {"transcript": "glued", "segment": 5, "replicate": 1, "eq1_error": 2.1,
+         "role": "glue_point"},
+    ]
+    ax = fig_mod.retraining_figure(rows, epsilon=1e-6).axes[0]
+    assert any(line.get_linestyle() == "--" for line in ax.get_lines()), "no epsilon line"
+    # The paper's axis: the error against the checkpoint it was measured at, not a bar chart.
+    assert _retraining_points(ax) == [(1, 0.0), (5, 2.0)]
+    fills = {line.get_markerfacecolor() for line in ax.get_lines() if line.get_marker() == "o"}
+    assert "none" in fills, "honest and tampered points are not visually distinguished"
+
+
+def test_retraining_dodges_conditions_that_share_a_checkpoint():
+    """Under strict determinism two conditions can share x *and* y; one would hide the other."""
+    rows = [{"transcript": t, "segment": 3, "replicate": 0, "eq1_error": 0.0, "role": r}
+            for t, r in (("A", "epsilon_calibration"), ("glued", "pre_glue"))]
+    ax = fig_mod.retraining_figure(rows, epsilon=1e-6).axes[0]
+    xs = {float(x) for line in ax.get_lines() if line.get_marker() == "o"
+          for x in line.get_xdata()}
+    assert len(xs) == 2 and all(abs(x - 3) < 0.25 for x in xs)
+
+
+def test_retraining_uses_the_median_across_replicates():
+    rows = [{"transcript": "g", "segment": 2, "replicate": r, "eq1_error": e, "role": "fabricated"}
+            for r, e in enumerate([1.0, 2.0, 9.0])]
+    ax = fig_mod.retraining_figure(rows, epsilon=1e-6).axes[0]
+    assert _retraining_points(ax) == [(2, 2.0)]
+
+
+def test_retraining_collapses_arms_onto_the_papers_conditions():
+    """Figure 6's legend is the addition condition; the attacked position is the x axis."""
+    rows = [
+        {"config": "A", "segment": 1, "replicate": 0, "eq1_error": 0.0,
+         "role": "epsilon_calibration"},
+        {"config": "seg1-same_dist-+50%", "segment": 1, "replicate": 0, "eq1_error": 0.7,
+         "role": "attacked_segment"},
+        {"config": "seg8-same_dist-+50%", "segment": 8, "replicate": 0, "eq1_error": 0.4,
+         "role": "attacked_segment"},
+        {"config": "seg8-same_dist-+50%", "segment": 7, "replicate": 0, "eq1_error": 0.0,
+         "role": "honest_segment"},
+    ]
+    conditions = {"seg1-same_dist-+50%": "+50% same_dist", "seg8-same_dist-+50%": "+50% same_dist"}
+    ax = fig_mod.retraining_figure(rows, epsilon=1e-6, conditions=conditions).axes[0]
+
+    named = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert named[:2] == [fig_mod.TRUTHFUL_ADDITION, "+50% same_dist"], named
+    # Two arms, one condition: both attacked segments land on the same series.
+    assert _retraining_points(ax) == [(1, 0.0), (1, 0.7), (7, 0.0), (8, 0.4)]
+
+
+def test_retraining_spans_every_segment_when_the_run_length_is_known():
+    """Only retrained segments carry markers, but the axis shows how much was not examined."""
+    rows = [{"transcript": "A", "segment": 3, "replicate": 0, "eq1_error": 0.0, "role": "pre_glue"}]
+    ax = fig_mod.retraining_figure(rows, epsilon=1e-6, segments=18).axes[0]
+    assert list(ax.get_xticks()) == list(range(1, 19))
+    assert ax.get_xlim() == pytest.approx((0.4, 18.6))
+
+
+def test_decay_adds_a_mean_over_the_per_segment_curves():
+    rows = [{"transcript": "A", "segment": s, "checkpoint": s + o, "offset": o, "value": v}
+            for s in (1, 2) for o, v in enumerate([0.2, 0.1, 0.05])]
+    ax = fig_mod.decay_figure(rows, transcript="A").axes[0]
+    labelled = [l for l in ax.get_lines() if l.get_label() == "mean over segments"]
+    assert len(labelled) == 1
+    assert list(labelled[0].get_ydata()) == [0.2, 0.1, 0.05]
+
+
+# -- the paper's red/magenta argmax boxes ------------------------------------------------
+
+def test_memorization_boxes_are_red_on_the_diagonal_and_magenta_off_it():
+    for diagonal, expected in ((True, fig_mod.HIT_COLOR), (False, fig_mod.MISS_COLOR)):
+        matrix, diag = _matrix_rows(diagonal=diagonal)
+        fig = fig_mod.memorization_matrix_figure(matrix, diag, transcript="A")
+        boxes = [p for p in fig.axes[0].patches if not p.get_fill()]
+        assert len(boxes) == 4
+        assert {matplotlib.colors.to_hex(b.get_edgecolor()) for b in boxes} == {expected}
+
+
+def test_memorization_box_sits_at_the_reported_argmax():
+    matrix, _ = _matrix_rows(m=3)
+    diag = [{"transcript": "A", "segment": 2, "kind": "delta_M",
+             "argmax_checkpoint": 3, "hit": False}]
+    fig = fig_mod.memorization_matrix_figure(matrix, diag, transcript="A")
+    box = next(p for p in fig.axes[0].patches if not p.get_fill())
+    # columns are W0..W3, so checkpoint 3 is column index 3; segments 1..3 -> row index 1
+    assert box.get_xy() == (2.5, 0.5)
+
+
+def test_memorization_w0_is_masked_rather_than_plotted_as_zero():
+    """delta_M is undefined at W_0. Drawing it as 0.0 would invent a value."""
+    matrix, diag = _matrix_rows()
+    fig = fig_mod.memorization_matrix_figure(matrix, diag, transcript="A")
+    assert fig.axes[0].images[0].get_array().mask[:, 0].all()
+
+
+def test_memorization_over_time_draws_one_line_per_data_segment():
+    """Figure 4-right: "average M for each data segment across time"."""
+    matrix, _ = _matrix_rows(m=4, kind="M")
+    ax = fig_mod.memorization_over_time_figure(matrix, transcript="A", kind="M").axes[0]
+    series = [l for l in ax.get_lines() if l.get_label().startswith("$")]
+    assert len(series) == 4
+    # x is the absolute checkpoint, W0..W4 -- not an offset from each segment's own diagonal
+    assert list(series[0].get_xdata()) == [0, 1, 2, 3, 4]
+
+
+def test_memorization_over_time_differs_from_the_decay_view():
+    """decay collapses every segment onto a shared origin; this one keeps absolute time."""
+    matrix, _ = _matrix_rows(m=4, kind="M")
+    over_time = fig_mod.memorization_over_time_figure(matrix, transcript="A", kind="M").axes[0]
+    rows = [{"transcript": "A", "segment": s, "checkpoint": s + o, "offset": o, "value": 0.1}
+            for s in (1, 2) for o in range(3)]
+    decay = fig_mod.decay_figure(rows, transcript="A").axes[0]
+    assert over_time.get_xlabel() != decay.get_xlabel()
+
+
+def test_memorization_rejects_an_unknown_transcript():
+    matrix, diag = _matrix_rows()
+    with pytest.raises(ValueError, match="nope"):
+        fig_mod.memorization_matrix_figure(matrix, diag, transcript="nope")
+
+
+# -- provenance stamp --------------------------------------------------------------------
+
+def test_subtitle_names_the_scale_and_the_threshold_origin():
+    held_out = fig_mod.subtitle({
+        "spec": {"tier": "test", "segments_m": 18, "steps_per_segment": 20},
+        "z_thresholds_used": {"weight_displacement": 5.81}, "calibrated_on_holdout": True,
+    })
+    assert "m=18" in held_out and "held-out" in held_out and "5.81" in held_out
+
+    fixed = fig_mod.subtitle({"spec": {"tier": "test", "segments_m": 8}, "z_threshold": 4.0})
+    assert "m=8" in fixed and "fixed z=4" in fixed
+
+
+def test_subtitle_is_empty_without_a_summary():
+    assert fig_mod.subtitle(None) == ""
+
+
+# -- discovery ---------------------------------------------------------------------------
+
+def test_render_directory_reports_what_it_could_not_draw(tmp_path):
+    """Coverage a phase does not have must be named, never silently missing (caveat C7)."""
+    report.write_rows(tmp_path / "displacement.csv", _disp_rows())
+    written, skipped = fig_mod.render_directory(tmp_path)
+
+    assert {p.name for p in written} == {"displacement.png", "displacement_per_lr.png"}
+    assert all(p.parent.name == "figures" for p in written)
+    assert {s.split(":")[0] for s in skipped} == {"val_loss", "memorization_matrix",
+                                                  "memorization_over_time", "retraining", "decay"}
+
+
+def test_render_directory_honours_only(tmp_path):
+    report.write_rows(tmp_path / "displacement.csv", _disp_rows())
+    written, _ = fig_mod.render_directory(tmp_path, only=["displacement"])
+    assert len(written) == 2
+
+    with pytest.raises(ValueError, match="unknown figure kind"):
+        fig_mod.render_directory(tmp_path, only=["histogram"])
+
+
+def test_render_directory_splits_phase_1b_by_addition_mode(tmp_path):
+    """A dozen arms on one axis is unreadable, so each convention gets its own figure."""
+    rows = []
+    for config in ("seg1-same-extra_steps", "seg1-same-larger_batches", "A"):
+        for i in range(1, 4):
+            rows.append({"config": config, "checkpoint": i, "segment": i,
+                         "displacement": 1.0, "displacement_per_lr": 10.0})
+    report.write_rows(tmp_path / "displacement.csv", rows)
+    report.write_rows(tmp_path / "configs.csv", [
+        {"config": "seg1-same-extra_steps", "segment": 1, "mode": "extra_steps"},
+        {"config": "seg1-same-larger_batches", "segment": 1, "mode": "larger_batches"},
+    ])
+    written, _ = fig_mod.render_directory(tmp_path)
+    assert {p.stem for p in written} == {
+        "displacement-extra_steps", "displacement-larger_batches",
+        "displacement_per_lr-extra_steps", "displacement_per_lr-larger_batches",
+    }
+
+
+def test_render_tier_skips_directories_with_no_plottable_tables(tmp_path):
+    (tmp_path / "train-A").mkdir()
+    report.write_rows(tmp_path / "train-A" / "metrics.csv", [{"checkpoint": 0, "step": 0}])
+    (tmp_path / "phase1a-glue").mkdir()
+    report.write_rows(tmp_path / "phase1a-glue" / "displacement.csv", _disp_rows())
+
+    written, skipped = fig_mod.render_tier(tmp_path)
+    assert all("phase1a-glue" in str(p) for p in written)
+    assert "train-A: no figure tables here" in skipped
+
+
+# -- the CSV round-trip the figures depend on --------------------------------------------
+
+def test_read_rows_restores_the_types_write_rows_flattened(tmp_path):
+    path = tmp_path / "t.csv"
+    report.write_rows(path, [{"transcript": "A", "segment": 3, "flagged": True,
+                              "statistic": 1.5, "peak": float("nan"), "note": ""}])
+    row = report.read_rows(path)[0]
+    assert row["transcript"] == "A" and row["segment"] == 3
+    assert row["flagged"] is True and row["statistic"] == 1.5
+    assert row["peak"] != row["peak"]      # nan round-trips as nan
+    assert row["note"] is None             # an empty cell is absent, not ""

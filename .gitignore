@@ -10,3 +10,13 @@ __pycache__/
 input.txt
 env/
 venv/
+.venv/
+# proof-of-training-data artifacts
+transcripts/
+results/
+*.npy
+.pytest_cache/
+# cross-session agent sync board
+whiteboard.md
+# personal Claude Code settings (.claude/settings.json IS shared)
+.claude/settings.local.json

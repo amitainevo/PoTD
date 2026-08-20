@@ -1,0 +1,32 @@
+# Phase 2 (memorization) at test scale.
+#
+# steps_per_segment is 60 rather than the 3-20 used by the phase-1 configs, for a measured reason:
+# the memorization diagonal needs a segment to be long compared with Adam's momentum horizon,
+# 1/(1 - beta1) ~ 10 steps. Otherwise segment i's gradients are still driving the optimizer well
+# into segment i+1, dM(d in Pi_i, W_{i+1}) stays high, and the argmax lands off the diagonal.
+# Measured hit rate for an honest run at this scale (m=6, alpha=1.0):
+#
+#     steps/segment    horizon/segment    dM diagonal hit rate
+#            10              1.00                 0.667
+#            20              0.50                 0.333
+#            60              0.17                 1.000
+#           120              0.08                 1.000
+#
+# The paper's configuration is 1,000 steps per segment, i.e. horizon/segment = 0.01, far inside
+# the reliable regime -- so this is a test-scale requirement, not a finding about the paper.
+extends: ../tiers/test.yaml
+
+run_id: A
+notes: "phase 2: memorization tests vs interpolation and glue-ing, test scale"
+
+train:
+  micro_batch_size: 4
+  grad_accum_steps: 1        # 4 datapoints/step
+  steps_per_segment: 60      # k = 240 datapoints per segment
+  warmup_steps: 53           # 11.1% of the 480 total steps, as in Appendix E
+  log_every: 0
+
+protocol:
+  num_segments: 8
+  n_val: 240                 # n_v = k
+  alpha: 1.0                 # tiny corpus: measure every sampled point

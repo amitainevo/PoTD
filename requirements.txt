@@ -1,0 +1,20 @@
+# Proof-of-Training-Data reproduction (arXiv:2307.00682) on top of nanoGPT.
+#
+# Verified to install on Python 3.14 / macOS-arm64: torch 2.13 publishes cp314 wheels,
+# as do numpy, tiktoken and scipy. `transformers` is deliberately absent -- it is only
+# used by nanoGPT's model.py::GPT.from_pretrained, which this project never calls
+# (initialization always comes from the protocol's G_r(s)).
+torch==2.13.0
+numpy>=2.0
+tiktoken>=0.7
+scipy>=1.13
+PyYAML>=6.0
+tqdm>=4.66
+pytest>=8.0
+
+# Used only by potd/figures.py, which renders the paper's plot types from the result CSVs.
+# Nothing in the training or verification path imports it.
+matplotlib>=3.9
+
+# Only needed to prepare the OpenWebText corpus for the reduced/paper tiers:
+#   pip install datasets

@@ -1,0 +1,39 @@
+# Phase 1b (data addition) at test scale.
+#
+# steps_per_segment must make `fraction x steps_per_segment` an integer for the extra_steps mode,
+# and the paper's smaller arm is +5%, so steps_per_segment must be a multiple of 20. With 20 steps
+# of 4 datapoints, a segment holds k = 80 datapoints, so +50% = 40 extra (10 extra steps) and
+# +5% = 4 extra (1 extra step). Both pools are far larger than that.
+#
+# m = 18 for the same reason as phase 1a (caveat C1: the +-4 outlier window is only "local" when m
+# is well above 2*window+1), with the bonus that `paper_positions(18)` is literally the paper's
+# {1, 10, 18} rather than a rescaling of it.
+#
+# Data budget: 18 x 80 + 80 val = 1,520 datapoints of the corpus's ~4,700.
+extends: ../tiers/test.yaml
+
+run_id: A
+notes: "phase 1b: data-addition attack vs Section 4.1 checks, test scale"
+
+data:
+  name: shakespeare
+  tokens_file: train.bin
+  pools:
+    # Undisclosed data: not part of D, so the Verifier cannot evaluate any loss on it.
+    same_dist: data/shakespeare/val.bin      # same corpus and tokenizer, disjoint from D
+    other_dist: data/pools/code.bin          # Python source: a different distribution
+
+train:
+  # micro-batch 2 x accum 2 = 4 datapoints/step, same as the bare test tier, but the smaller
+  # micro-batch also lets the `larger_batches` convention divide for the +50% arm (6 datapoints
+  # per step). The +5% arm is only expressible via `extra_steps` at this granularity; at paper
+  # scale (480 datapoints/step, micro-batch 12) both conventions cover both fractions.
+  micro_batch_size: 2
+  grad_accum_steps: 2        # 4 datapoints/step
+  steps_per_segment: 20      # k = 80 datapoints per segment
+  warmup_steps: 40           # 11.1% of the 360 total steps, as in Appendix E
+  log_every: 0
+
+protocol:
+  num_segments: 18           # attacked positions are 1, 10, 18 -- the paper's, exactly
+  n_val: 80                  # n_v = k

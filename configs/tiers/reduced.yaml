@@ -1,0 +1,26 @@
+# REDUCED TIER -- the default "full-scale" run at the end of each phase.
+#
+# Structurally identical to the paper tier: same GPT-2 124M architecture, same m = 18
+# segments, same schedule shape (linear warmup at 11.1% of steps, cosine decaying exactly
+# 10x), checkpoint at every segment boundary. Only the *amount* of compute is scaled down:
+#   tokens/step  122,880  (vs 491,520)  -> 1/4
+#   steps        4,500    (vs 18,000)   -> 1/4
+#   total        ~553M tokens (vs ~8.8B) -> ~1/16 of the paper's compute
+# Trends (memorization diagonal, lambda ordering, weight-change spikes) should reproduce;
+# absolute losses and lambda magnitudes will not match the figures numerically.
+extends: paper.yaml
+
+tier: reduced
+notes: "reduced: GPT-2 124M / OWT slice / 4,500 steps @ 122,880 tokens (~1/16 paper compute)"
+
+data:
+  name: openwebtext_slice
+  tokens_file: train.bin
+
+train:
+  micro_batch_size: 12
+  grad_accum_steps: 10         # 120 datapoints/step -> 122,880 tokens/step
+  steps_per_segment: 250       # 18 x 250 = 4,500 steps
+  warmup_steps: 500            # 11.1% of steps, same fraction as 2000/18000
+  eval_datapoints: 256
+  log_every: 25

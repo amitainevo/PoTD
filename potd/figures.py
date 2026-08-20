@@ -1,0 +1,697 @@
+"""Paper-style figures, rendered from this project's own result CSVs.
+
+The paper (arXiv:2307.00682) presents its empirical section as figures; this project measures the
+same quantities and writes them as raw tables. This module renders those tables in the paper's plot
+types so the comparison can be made by eye instead of number by number.
+
+**The direction of information matters.** Figures are built *only* from `results/<tier>/<phase>/*.csv`
+-- our own measurements. Nothing here reads values off the article's plots, which remains forbidden:
+the article is what our numbers get compared *against*, never a source of numbers.
+
+Five figure types, one per quantity the paper plots:
+
+  displacement          ||W_i - W_{i-1}||_2 per segment            Fig 4-left, Fig 6-middle
+  val_loss              L(D_v, W_j) recomputed per checkpoint      Fig 5-left
+  memorization_matrix   dM over segments x checkpoints, with the   Fig 4-middle, Fig 5-right,
+                        red/magenta argmax boxes                   App F.1
+  memorization_over_time  the same grid read as lines over        Fig 4-right, Fig 6-left
+                        absolute checkpoints, one per segment
+  retraining            Eq. 1 error against checkpoint, one series  Fig 6-right
+                        per attack condition, whiskers across
+                        hardware-noise replicates, epsilon drawn
+  decay                 dM after the diagonal -- "forgetting"      Section 4.2, App F
+
+Each takes already-parsed rows (`report.read_rows`) and returns a matplotlib Figure, so the
+rendering is testable without touching the filesystem and independent of how the rows were
+obtained. This module imports no model, no trainer and no experiment -- it sees rows and nothing
+else.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, Iterable, Sequence
+
+import matplotlib
+
+matplotlib.use("Agg")  # headless: figures are files, never windows
+
+import matplotlib.pyplot as plt  # noqa: E402
+import numpy as np  # noqa: E402
+from matplotlib.figure import Figure  # noqa: E402
+from matplotlib.patches import Rectangle  # noqa: E402
+
+from . import constants, paths  # noqa: E402
+from . import report  # noqa: E402
+
+FIGURE_KINDS = ("displacement", "val_loss", "memorization_matrix", "memorization_over_time",
+                "retraining", "decay")
+
+# The honest baseline is drawn heavier and darker than the attacks so it reads as the reference
+# line the attacked series are being compared against, exactly as in the paper's figures.
+from .constants import HONEST_LABELS  # noqa: E402
+HONEST_STYLE = {"color": "#22333b", "linewidth": 2.4, "zorder": 3}
+ATTACK_COLORS = ("#c1121f", "#e07a5f", "#3d5a80", "#7b2cbf", "#0b7a75", "#bc6c25",
+                 "#7f5539", "#4361ee", "#b5179e", "#606c38", "#f3722c", "#277da1")
+HIT_COLOR = "#e63946"       # the paper's red box: argmax sits on the diagonal
+MISS_COLOR = "#d81ee3"      # the paper's magenta box: argmax is somewhere else
+DPI = 150
+
+
+# ---------------------------------------------------------------------------------------
+# shared helpers
+# ---------------------------------------------------------------------------------------
+
+def series_key(rows: Sequence[dict]) -> str:
+    """Which column names the series: phase 1a/2 use `transcript`, phase 1b uses `config`."""
+    for candidate in ("transcript", "config"):
+        if rows and candidate in rows[0]:
+            return candidate
+    raise KeyError("no series column found (expected 'transcript' or 'config')")
+
+
+def _labels(rows: Sequence[dict], key: str) -> list[str]:
+    """Distinct series labels, honest baseline first so it takes the reference style."""
+    seen: list[str] = []
+    for row in rows:
+        label = str(row[key])
+        if label not in seen:
+            seen.append(label)
+    honest = [x for x in seen if x in HONEST_LABELS]
+    return honest + [x for x in seen if x not in honest]
+
+
+def _style(label: str, index: int) -> dict:
+    if label in HONEST_LABELS:
+        return dict(HONEST_STYLE)
+    return {"color": ATTACK_COLORS[index % len(ATTACK_COLORS)], "linewidth": 1.4,
+            "alpha": 0.9, "zorder": 2}
+
+
+def subtitle(summary: dict | None) -> str:
+    """A one-line provenance stamp: scale, and which thresholds were in force.
+
+    On the figure so a plot can never be mistaken for one from a different configuration -- a
+    test-tier run for a paper-tier one, or a fixed-threshold run for a calibrated one.
+    """
+    if not summary:
+        return ""
+    spec = summary.get("spec", {}) or {}
+    bits: list[str] = []
+    if spec.get("tier"):
+        bits.append(f"{spec['tier']} tier")
+    if spec.get("segments_m"):
+        bits.append(f"m={spec['segments_m']}")
+    if spec.get("steps_per_segment"):
+        bits.append(f"{spec['steps_per_segment']} steps/segment")
+    if spec.get("datapoints_per_segment_k"):
+        bits.append(f"k={spec['datapoints_per_segment_k']}")
+    if spec.get("determinism"):
+        bits.append(str(spec["determinism"]))
+
+    used = summary.get("z_thresholds_used", summary.get("z_threshold"))
+    if isinstance(used, dict):
+        shown = ", ".join(f"{k} {v:.2f}" for k, v in sorted(used.items()))
+        origin = "held-out" if summary.get("calibrated_on_holdout") else "calibrated"
+        bits.append(f"thresholds: {origin} ({shown})")
+    elif used is not None:
+        bits.append(f"thresholds: fixed z={float(used):g}")
+    if summary.get("epsilon") is not None:
+        bits.append(f"ε={float(summary['epsilon']):.2g}")
+    return " · ".join(bits)
+
+
+def _finish(fig: Figure, ax, title: str, summary: dict | None) -> Figure:
+    sub = subtitle(summary)
+    if sub:
+        ax.set_title(sub, fontsize=7.5, color="#555555", loc="left", pad=4)
+        fig.suptitle(title, fontsize=11, x=ax.get_position().x0, ha="left")
+    else:
+        ax.set_title(title, fontsize=11, loc="left")
+    ax.grid(True, alpha=0.25, linewidth=0.6)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    fig.tight_layout()
+    return fig
+
+
+def _numeric(value: Any) -> float:
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        return float("nan")
+
+
+# ---------------------------------------------------------------------------------------
+# 1. weight displacement -- Figure 4 (left), Figure 6 (middle)
+# ---------------------------------------------------------------------------------------
+
+def displacement_figure(
+    rows: Sequence[dict], *, summary: dict | None = None, normalize_lr: bool = False,
+    attacked: dict[str, int] | None = None, title: str | None = None,
+) -> Figure:
+    """||W_i - W_{i-1}||_2 against segment index, honest and attacked overlaid.
+
+    `normalize_lr` plots the LR-normalized variant instead -- the quantity the outlier check
+    actually scores, since an honest segment's step shrinks as the cosine schedule decays.
+    `attacked` maps a series label to the segment that was tampered with, which gets a marker.
+    """
+    key = series_key(rows)
+    column = "displacement_per_lr" if normalize_lr else "displacement"
+    fig, ax = plt.subplots(figsize=(8, 4.4), dpi=DPI)
+
+    for i, label in enumerate(_labels(rows, key)):
+        pts = sorted(
+            ((int(r["segment"]), _numeric(r.get(column)))
+             for r in rows if str(r[key]) == label and r.get("segment") is not None),
+            key=lambda p: p[0],
+        )
+        if not pts:
+            continue
+        xs, ys = zip(*pts)
+        ax.plot(xs, ys, marker="o", markersize=3, label=label, **_style(label, i))
+        seg = (attacked or {}).get(label)
+        if seg is not None:
+            hit = [y for x, y in pts if x == seg]
+            if hit:
+                ax.plot([seg], hit[:1], marker="v", markersize=9, linestyle="none",
+                        color=_style(label, i)["color"], zorder=4)
+
+    # The paper labels this axis by checkpoint, never by segment -- Figure 6's caption uses
+    # both words for the same position ("weight-changes between checkpoints ... a suspicious
+    # spike at the attacked segments"), because R(W_{i-1}, Pi_i) -> W_i makes segment i
+    # exactly the interval ending at checkpoint i. Same values either way; this is the
+    # paper's wording, so the plots line up with the article.
+    ax.set_xlabel("checkpoint $i$   (change from $W_{i-1}$ to $W_i$)")
+    ax.set_ylabel(r"$\|W_i - W_{i-1}\|_2 \,/\, \overline{\eta}_i$" if normalize_lr
+                  else r"$\|W_i - W_{i-1}\|_2$")
+    ax.legend(fontsize=8, frameon=False, ncol=2)
+    default = ("segment weight change per unit learning rate" if normalize_lr
+               else "segment weight change")
+    return _finish(fig, ax, title or default, summary)
+
+
+# ---------------------------------------------------------------------------------------
+# 2. validation-loss trajectory -- Figure 5 (left)
+# ---------------------------------------------------------------------------------------
+
+def val_loss_figure(rows: Sequence[dict], *, summary: dict | None = None,
+                    title: str | None = None) -> Figure:
+    """L(D_v, W_j) recomputed at every checkpoint, on the *claimed* D_v.
+
+    The recomputed value is plotted, never the Prover's reported one: a claimed metric is a claim.
+    """
+    key = series_key(rows)
+    fig, ax = plt.subplots(figsize=(8, 4.4), dpi=DPI)
+
+    for i, label in enumerate(_labels(rows, key)):
+        pts = sorted(
+            ((int(r["checkpoint"]), _numeric(r.get("val_loss_recomputed")))
+             for r in rows if str(r[key]) == label),
+            key=lambda p: p[0],
+        )
+        if not pts:
+            continue
+        xs, ys = zip(*pts)
+        ax.plot(xs, ys, marker="o", markersize=3, label=label, **_style(label, i))
+
+    ax.set_xlabel("checkpoint $j$")
+    ax.set_ylabel(r"$L(D_v, W_j)$  (recomputed)")
+    ax.legend(fontsize=8, frameon=False, ncol=2)
+    return _finish(fig, ax, title or "validation-loss trajectory", summary)
+
+
+# ---------------------------------------------------------------------------------------
+# 3. memorization matrix -- Figure 4 (middle), Figure 5 (right), Appendix F.1
+# ---------------------------------------------------------------------------------------
+
+def memorization_matrix_figure(
+    matrix_rows: Sequence[dict], diagonal_rows: Sequence[dict] = (), *,
+    transcript: str, kind: str = "delta_M", summary: dict | None = None,
+    title: str | None = None,
+) -> Figure:
+    """Data segments (rows) x weight checkpoints (columns), with the paper's argmax boxes.
+
+    An honest transcript shows a bright diagonal: segment i's memorization peaks at W_i, the
+    checkpoint that closes it. Each segment's maximum is boxed -- red when it lands on the
+    diagonal, magenta when it lands anywhere else, which is the paper's notation.
+    """
+    key = series_key(matrix_rows) if matrix_rows else "transcript"
+    mine = [r for r in matrix_rows
+            if str(r[key]) == transcript and str(r.get("kind", kind)) == kind]
+    if not mine:
+        raise ValueError(f"no {kind} matrix rows for transcript {transcript!r}")
+
+    ckpt_cols = [c for c in mine[0] if isinstance(c, str) and c.startswith("W") and c[1:].isdigit()]
+    ckpt_cols.sort(key=lambda c: int(c[1:]))
+    segments = sorted(int(r["segment"]) for r in mine)
+    by_segment = {int(r["segment"]): r for r in mine}
+    grid = np.array([[_numeric(by_segment[s].get(c)) for c in ckpt_cols] for s in segments])
+
+    height = max(3.0, 0.32 * len(segments) + 1.6)
+    width = max(5.0, 0.38 * len(ckpt_cols) + 2.6)
+    fig, ax = plt.subplots(figsize=(width, height), dpi=DPI)
+    masked = np.ma.masked_invalid(grid)
+    # W_0 has no dM by construction; grey it out rather than let it read as a real low value.
+    cmap = plt.get_cmap("viridis").with_extremes(bad="#eeeeee")
+    im = ax.imshow(masked, aspect="auto", cmap=cmap, interpolation="nearest")
+    fig.colorbar(im, ax=ax, label=r"$\Delta M$" if kind == "delta_M" else r"$M$", shrink=0.85)
+
+    for row in diagonal_rows:
+        if str(row.get(key)) != transcript or str(row.get("kind", kind)) != kind:
+            continue
+        argmax = row.get("argmax_checkpoint")
+        if argmax is None or int(row["segment"]) not in segments:
+            continue
+        col = next((i for i, c in enumerate(ckpt_cols) if int(c[1:]) == int(argmax)), None)
+        if col is None:
+            continue
+        ax.add_patch(Rectangle(
+            (col - 0.5, segments.index(int(row["segment"])) - 0.5), 1, 1, fill=False,
+            edgecolor=HIT_COLOR if row.get("hit") else MISS_COLOR, linewidth=2.0, zorder=5,
+        ))
+
+    ax.set_xticks(range(len(ckpt_cols)), [c[1:] for c in ckpt_cols], fontsize=7)
+    ax.set_yticks(range(len(segments)), [str(s) for s in segments], fontsize=7)
+    ax.set_xlabel("weight checkpoint $W_j$", labelpad=6)
+    ax.set_ylabel(r"data segment $\Pi_i$")
+    ax.grid(False)
+    handles = [Rectangle((0, 0), 1, 1, fill=False, edgecolor=HIT_COLOR, linewidth=2.0),
+               Rectangle((0, 0), 1, 1, fill=False, edgecolor=MISS_COLOR, linewidth=2.0)]
+    ax.legend(handles, ["peak on the diagonal", "peak elsewhere"], fontsize=7.5, frameon=False,
+              loc="upper center", bbox_to_anchor=(0.5, -0.14), ncol=2, borderaxespad=0.0)
+
+    label = r"$\Delta M$" if kind == "delta_M" else r"$M$"
+    fig.suptitle(title or f"memorization {label} — {transcript}", fontsize=11)
+    sub = subtitle(summary)
+    if sub:
+        ax.set_title(sub, fontsize=7.5, color="#555555", loc="left", pad=4)
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------------------
+# 3b. memorization across time -- Figure 4 (right), Figure 6 (left)
+# ---------------------------------------------------------------------------------------
+
+def memorization_over_time_figure(
+    matrix_rows: Sequence[dict], *, transcript: str, kind: str = "M",
+    summary: dict | None = None, title: str | None = None,
+) -> Figure:
+    """Memorization of each data segment plotted across checkpoints -- the same grid as the
+    heatmap, read as lines rather than as colour.
+
+    Figure 4-right: "The same long-term memorization cutoff effect is visible plotting average M
+    for each data segment across time." Figure 6-left is the same plot type, showing that the
+    memorization test "does not spot any differences" under data addition.
+
+    Distinct from `decay_figure`, which collapses every segment onto a shared origin at its own
+    diagonal. Here the x axis is absolute checkpoint, so a cutoff at one checkpoint lines up
+    vertically across all the segments it affects -- which is exactly what the glue-ing figure is
+    pointing at.
+    """
+    key = series_key(matrix_rows) if matrix_rows else "transcript"
+    mine = [r for r in matrix_rows
+            if str(r[key]) == transcript and str(r.get("kind", kind)) == kind]
+    if not mine:
+        raise ValueError(f"no {kind} rows for transcript {transcript!r}")
+
+    ckpt_cols = [c for c in mine[0] if isinstance(c, str) and c.startswith("W") and c[1:].isdigit()]
+    ckpt_cols.sort(key=lambda c: int(c[1:]))
+    xs = [int(c[1:]) for c in ckpt_cols]
+
+    fig, ax = plt.subplots(figsize=(8, 4.6), dpi=DPI)
+    segments = sorted(int(r["segment"]) for r in mine)
+    cmap = plt.get_cmap("viridis")
+    for row in sorted(mine, key=lambda r: int(r["segment"])):
+        seg = int(row["segment"])
+        shade = cmap(0.05 + 0.9 * (segments.index(seg) / max(1, len(segments) - 1)))
+        ax.plot(xs, [_numeric(row.get(c)) for c in ckpt_cols], marker="o", markersize=2.5,
+                linewidth=1.3, color=shade, label=f"$\\Pi_{{{seg}}}$")
+    ax.axhline(0.0, color="#22333b", linewidth=0.8, zorder=1)
+
+    ax.set_xlabel("checkpoint $j$")
+    ax.set_ylabel(r"$\Delta M(\Pi_i, W_j)$" if kind == "delta_M" else r"$M(\Pi_i, W_j)$")
+    ax.legend(fontsize=6.5, frameon=False, ncol=max(1, len(segments) // 6),
+              loc="center left", bbox_to_anchor=(1.01, 0.5), title="data segment",
+              title_fontsize=7)
+    label = r"$\Delta M$" if kind == "delta_M" else r"$M$"
+    return _finish(fig, ax, title or f"memorization {label} across time — {transcript}", summary)
+
+
+# ---------------------------------------------------------------------------------------
+# 4. segment retraining -- Figure 6 (right)
+# ---------------------------------------------------------------------------------------
+
+# Roles the experiments record for a re-executed segment. Everything genuinely honest is drawn in
+# one colour and everything tampered in another, so the separation epsilon has to resolve is the
+# thing the eye picks up first.
+HONEST_ROLES = ("epsilon_calibration", "honest_segment", "honest_prefix", "pre_glue")
+
+
+# What to call the honest run in the legend. Figure 6's own wording when the figure is about
+# data addition, and a neutral one when the phase is about glue-ing or interpolation, where
+# "no addition" would describe an attack that is not on the axis.
+TRUTHFUL_ADDITION = "no addition (truthful reporting)"
+TRUTHFUL_CONDITION = "honest reference run"
+
+
+def retraining_figure(
+    rows: Sequence[dict], *, epsilon: float | None = None, summary: dict | None = None,
+    title: str | None = None, conditions: dict[str, str] | None = None,
+    segments: int | None = None,
+) -> Figure:
+    """Equation 1's reproduction error against checkpoint index -- Figure 6, right panel.
+
+    The paper's layout: the same segment axis its other two panels use, one series per *attack
+    condition* rather than per transcript, error bars across the replicate seeds, and the honest
+    re-executions drawn alongside as "the distance between multiple runs of the reported data
+    ... shown as a reference for setting the tolerance epsilon".
+
+    `conditions` maps a series label to the condition it belongs to, so phase 1b's nine arms
+    collapse onto the paper's three legend entries (truthful / +50% same-distribution / +5%
+    different-distribution) with the attacked position carried by the x axis instead of the
+    legend. Without it every label is its own condition, which is what phases 1a and 2 want.
+
+    Marker fill separates the two kinds of point inside one condition: filled where the segment
+    was tampered with, hollow where it was re-executed honestly. Both belong to the same run, and
+    a condition that is honest everywhere but its attacked segment is exactly the shape the panel
+    exists to show.
+
+    Only re-executed segments carry a marker -- retraining is the expensive check and runs on a
+    subset (caveat C5) -- so the series are deliberately not joined by lines: a connector across
+    an unmeasured segment would draw a value nobody computed. The value axis is symlog around
+    epsilon, because under strict determinism an honest re-execution is bitwise identical and its
+    error is exactly 0, which no log axis can place.
+    """
+    key = series_key(rows)
+    if epsilon is None and summary is not None:
+        epsilon = summary.get("epsilon")
+    if segments is None and summary is not None:
+        segments = (summary.get("spec") or {}).get("segments_m")
+
+    truthful = TRUTHFUL_ADDITION if conditions else TRUTHFUL_CONDITION
+
+    def condition_of(label: str) -> str:
+        if label in HONEST_LABELS:
+            return truthful
+        return (conditions or {}).get(label, label)
+
+    # (condition, segment) -> the replicate errors, plus whether that segment was tampered with.
+    points: dict[tuple[str, int], list[float]] = {}
+    tampered: dict[tuple[str, int], bool] = {}
+    for row in rows:
+        ident = (condition_of(str(row[key])), int(row["segment"]))
+        points.setdefault(ident, []).append(_numeric(row.get("eq1_error")))
+        is_attack = str(row.get("role", "")) not in HONEST_ROLES
+        tampered[ident] = tampered.get(ident, False) or is_attack
+
+    names = [c for c in dict.fromkeys(condition_of(str(r[key])) for r in rows)]
+    names = [c for c in names if c == truthful] + [c for c in names if c != truthful]
+
+    # Conditions are dodged a fraction of a checkpoint apart. Several of them measure the same
+    # segment and, under strict determinism, land on exactly the same y as well, so without a
+    # dodge the honest reference disappears underneath the attacked point that is drawn over it.
+    dodge = 0.10 if len(names) > 1 else 0.0
+    centre = (len(names) - 1) / 2
+
+    fig, ax = plt.subplots(figsize=(8, 4.4), dpi=DPI)
+    handles: list[Any] = []
+    for i, name in enumerate(names):
+        style = HONEST_STYLE if name == truthful else _style(name, i)
+        color = style["color"]
+        for is_attack, fill in ((False, "none"), (True, color)):
+            pts = sorted((seg, points[(c, seg)]) for (c, seg) in points
+                         if c == name and tampered[(c, seg)] is is_attack)
+            if not pts:
+                continue
+            xs = [seg + (i - centre) * dodge for seg, _ in pts]
+            meds = [float(np.median(v)) for _, v in pts]
+            lows = [m - float(np.min(v)) for m, (_, v) in zip(meds, pts)]
+            highs = [float(np.max(v)) - m for m, (_, v) in zip(meds, pts)]
+            ax.errorbar(xs, meds, yerr=[lows, highs], fmt="o", markersize=7,
+                        color=color, markerfacecolor=fill, markeredgewidth=1.6,
+                        capsize=3, elinewidth=1.1, linestyle="none", zorder=3)
+        handles.append(plt.Line2D([], [], marker="o", linestyle="none", color=color,
+                                  markersize=7, label=name))
+
+    # One entry per condition -- a condition contributes both hollow and filled points and is
+    # still named once -- then the fill convention spelled out.
+    handles += [
+        plt.Line2D([], [], marker="o", linestyle="none", color="#555555",
+                   markerfacecolor="none", markeredgewidth=1.6, markersize=7,
+                   label="honestly re-executed segment"),
+        plt.Line2D([], [], marker="o", linestyle="none", color="#555555",
+                   markerfacecolor="#555555", markersize=7, label="tampered segment"),
+    ]
+    ax.legend(handles, [h.get_label() for h in handles], fontsize=8, frameon=False,
+              loc="upper center", bbox_to_anchor=(0.5, -0.13), ncol=2, borderaxespad=0.0)
+
+    if epsilon:
+        ax.set_yscale("symlog", linthresh=float(epsilon))
+        ax.axhline(float(epsilon), color="#606c38", linestyle="--", linewidth=1.3, zorder=4)
+        ax.annotate(f"ε = {float(epsilon):.2g}", xy=(0.995, float(epsilon)),
+                    xycoords=("axes fraction", "data"), fontsize=8, color="#606c38",
+                    va="bottom", ha="right")
+        ax.set_ylim(bottom=-float(epsilon))
+
+    measured = sorted({seg for _, seg in points})
+    if segments:
+        ax.set_xlim(0.4, int(segments) + 0.6)
+        ax.set_xticks(range(1, int(segments) + 1))
+    else:
+        ax.set_xticks(measured)
+    ax.tick_params(axis="x", labelsize=8)
+
+    # Same axis and same wording as the weight-change panel: R(W_{i-1}, Pi_i) -> W_i makes
+    # segment i the interval ending at checkpoint i.
+    ax.set_xlabel("checkpoint $i$   (segment re-executed by the Verifier)")
+    ax.set_ylabel(r"Eq. 1 error   $\|\hat{W}_i - W_i\|_2 \,/\, \overline{\|\cdot\|}$")
+    return _finish(fig, ax, title or "segment re-execution (Equation 1)", summary)
+
+
+# ---------------------------------------------------------------------------------------
+# 5. forgetting curve -- Section 4.2, Appendix F
+# ---------------------------------------------------------------------------------------
+
+def decay_figure(rows: Sequence[dict], *, transcript: str | None = None,
+                 summary: dict | None = None, title: str | None = None) -> Figure:
+    """dM of segment i measured at W_i and at the checkpoints after it.
+
+    Section 4.2's claim in one picture: memorization peaks immediately after the data is used and
+    then decays. One faint line per segment, with their mean drawn over the top.
+    """
+    key = series_key(rows)
+    mine = [r for r in rows if transcript is None or str(r[key]) == transcript]
+    if not mine:
+        raise ValueError(f"no decay rows for transcript {transcript!r}")
+
+    fig, ax = plt.subplots(figsize=(7, 4.4), dpi=DPI)
+    by_offset: dict[int, list[float]] = {}
+    for segment in sorted({int(r["segment"]) for r in mine}):
+        pts = sorted(((int(r["offset"]), _numeric(r.get("value")))
+                      for r in mine if int(r["segment"]) == segment), key=lambda p: p[0])
+        if not pts:
+            continue
+        xs, ys = zip(*pts)
+        ax.plot(xs, ys, color="#8d99ae", linewidth=0.9, alpha=0.55, zorder=2)
+        for x, y in pts:
+            by_offset.setdefault(x, []).append(y)
+
+    if by_offset:
+        offsets = sorted(by_offset)
+        means = [float(np.nanmean(by_offset[o])) for o in offsets]
+        ax.plot(offsets, means, color="#c1121f", linewidth=2.4, marker="o", markersize=4,
+                zorder=4, label="mean over segments")
+        ax.legend(fontsize=8, frameon=False)
+    ax.axhline(0.0, color="#22333b", linewidth=0.8, zorder=1)
+
+    ax.set_xlabel("checkpoints after the segment closed")
+    ax.set_ylabel(r"$\Delta M(\Pi_i, W_{i+\mathrm{offset}})$")
+    name = f" — {transcript}" if transcript else ""
+    return _finish(fig, ax, (title or "forgetting after a segment") + name, summary)
+
+
+# ---------------------------------------------------------------------------------------
+# discovery: render whatever a results directory can support
+# ---------------------------------------------------------------------------------------
+
+def _attacked_map(results_dir: Path) -> dict[str, int]:
+    """config -> attacked segment, from phase 1b's configs.csv. Empty when there is none."""
+    path = results_dir / "configs.csv"
+    if not path.exists():
+        return {}
+    return {str(r["config"]): int(r["segment"]) for r in report.read_rows(path)
+            if r.get("segment") is not None}
+
+
+def _modes(results_dir: Path) -> dict[str, str]:
+    """config -> addition mode, so phase 1b can split its dozen arms into readable figures."""
+    path = results_dir / "configs.csv"
+    if not path.exists():
+        return {}
+    return {str(r["config"]): str(r["mode"]) for r in report.read_rows(path) if r.get("mode")}
+
+
+def _conditions(results_dir: Path) -> dict[str, str]:
+    """config -> the paper's attack condition, e.g. `+50% same_dist`.
+
+    Figure 6 has three legend entries -- truthful, +50% same-distribution, +5% different-
+    distribution -- and carries the attacked position on the x axis. Our arm labels fold both
+    into one string (`seg4-same_dist-+50%-extra_steps`); this splits them back apart so the
+    retraining panel can be drawn the paper's way.
+    """
+    path = results_dir / "configs.csv"
+    if not path.exists():
+        return {}
+    out: dict[str, str] = {}
+    for row in report.read_rows(path):
+        pool, fraction = row.get("pool"), row.get("fraction")
+        if pool and fraction is not None:
+            out[str(row["config"])] = f"+{float(fraction):.0%} {pool}"
+    return out
+
+
+def _split_by_mode(rows: Sequence[dict], modes: dict[str, str],
+                   key: str) -> list[tuple[str, list[dict]]]:
+    """[(suffix, rows)] -- one group per addition mode, honest rows repeated in each.
+
+    Without this, phase 1b's twelve arms land on one axis and nothing is readable. The honest
+    baseline appears in every group because every group is a comparison against it.
+    """
+    if not modes:
+        return [("", list(rows))]
+    honest = [r for r in rows if str(r[key]) in HONEST_LABELS]
+    groups: list[tuple[str, list[dict]]] = []
+    for mode in sorted(set(modes.values())):
+        members = {c for c, m in modes.items() if m == mode}
+        subset = [r for r in rows if str(r[key]) in members]
+        if subset:
+            groups.append((f"-{mode}", honest + subset))
+    return groups or [("", list(rows))]
+
+
+def render_directory(results_dir: str | Path, *, only: Iterable[str] | None = None,
+                     out_dir: str | Path | None = None) -> tuple[list[Path], list[str]]:
+    """Render every figure this results directory has the data for.
+
+    Returns (written paths, skipped explanations). A phase that did not measure something -- phase
+    1b has no memorization matrix by design -- is reported as skipped and named, never silently
+    dropped.
+    """
+    results_dir = Path(results_dir)
+    out = Path(out_dir) if out_dir else results_dir / paths.FIGURES_DIRNAME
+    wanted = set(only) if only else set(FIGURE_KINDS)
+    unknown = wanted - set(FIGURE_KINDS)
+    if unknown:
+        raise ValueError(f"unknown figure kind(s): {sorted(unknown)}; "
+                         f"choose from {list(FIGURE_KINDS)}")
+
+    summary_path = results_dir / paths.SUMMARY_FILE
+    summary = report.read_json(summary_path) if summary_path.exists() else None
+    written: list[Path] = []
+    skipped: list[str] = []
+
+    def _save(fig: Figure, name: str) -> None:
+        out.mkdir(parents=True, exist_ok=True)
+        path = out / f"{name}.png"
+        fig.savefig(path, bbox_inches="tight")
+        plt.close(fig)
+        written.append(path)
+
+    def _rows(name: str) -> list[dict] | None:
+        path = results_dir / f"{name}.csv"
+        if not path.exists():
+            return None
+        rows = report.read_rows(path)
+        return rows or None
+
+    attacked, modes = _attacked_map(results_dir), _modes(results_dir)
+
+    if "displacement" in wanted:
+        rows = _rows("displacement")
+        if rows is None:
+            skipped.append("displacement: no displacement.csv")
+        else:
+            key = series_key(rows)
+            for suffix, group in _split_by_mode(rows, modes, key):
+                _save(displacement_figure(group, summary=summary, attacked=attacked),
+                      f"displacement{suffix}")
+                _save(displacement_figure(group, summary=summary, attacked=attacked,
+                                          normalize_lr=True),
+                      f"displacement_per_lr{suffix}")
+
+    if "val_loss" in wanted:
+        rows = _rows("val_loss")
+        if rows is None:
+            skipped.append("val_loss: no val_loss.csv")
+        else:
+            _save(val_loss_figure(rows, summary=summary), "val_loss")
+
+    if "memorization_matrix" in wanted:
+        rows = _rows("memorization_matrix")
+        diag = _rows("diagonal") or []
+        if rows is None:
+            skipped.append("memorization_matrix: no memorization_matrix.csv "
+                           "(expected for phases that do not measure memorization)")
+        else:
+            key = series_key(rows)
+            pairs = sorted({(str(r[key]), str(r.get("kind", "delta_M"))) for r in rows})
+            for transcript, kind in pairs:
+                _save(memorization_matrix_figure(rows, diag, transcript=transcript, kind=kind,
+                                                 summary=summary),
+                      f"memorization_matrix-{transcript}-{kind}")
+
+    if "memorization_over_time" in wanted:
+        rows = _rows("memorization_matrix")
+        if rows is None:
+            skipped.append("memorization_over_time: no memorization_matrix.csv")
+        else:
+            key = series_key(rows)
+            for transcript, kind in sorted({(str(r[key]), str(r.get("kind", "M"))) for r in rows}):
+                _save(memorization_over_time_figure(rows, transcript=transcript, kind=kind,
+                                                    summary=summary),
+                      f"memorization_over_time-{transcript}-{kind}")
+
+    if "retraining" in wanted:
+        rows = _rows("retraining")
+        if rows is None:
+            skipped.append("retraining: no retraining.csv")
+        else:
+            key = series_key(rows)
+            conditions = _conditions(results_dir)
+            for suffix, group in _split_by_mode(rows, modes, key):
+                _save(retraining_figure(group, summary=summary, conditions=conditions),
+                      f"retraining{suffix}")
+
+    if "decay" in wanted:
+        rows = _rows("decay")
+        if rows is None:
+            skipped.append("decay: no decay.csv (phase 2 onwards only)")
+        else:
+            key = series_key(rows)
+            for transcript in _labels(rows, key):
+                _save(decay_figure(rows, transcript=transcript, summary=summary),
+                      f"decay-{transcript}")
+
+    return written, skipped
+
+
+def render_tier(tier_dir: str | Path, *, only: Iterable[str] | None = None
+                ) -> tuple[list[Path], list[str]]:
+    """Render every phase directory under `results/<tier>/`."""
+    tier_dir = Path(tier_dir)
+    written: list[Path] = []
+    skipped: list[str] = []
+    known = {f"{kind}.csv" for kind in FIGURE_KINDS}
+    for child in sorted(p for p in tier_dir.iterdir() if p.is_dir() and p.name != paths.FIGURES_DIRNAME):
+        present = {f.name for f in child.glob("*.csv")}
+        if not present & known:
+            # e.g. results/<tier>/train-A, which holds a metrics.csv and nothing plottable.
+            skipped.append(f"{child.name}: no figure tables here")
+            continue
+        w, reasons = render_directory(child, only=only)
+        written.extend(w)
+        skipped.extend(f"{child.name}/{x}" for x in reasons)
+    return written, skipped

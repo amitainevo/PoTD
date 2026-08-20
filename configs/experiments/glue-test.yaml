@@ -1,0 +1,37 @@
+# Phase 1a (glue-ing) at test scale.
+#
+# m = 18, the paper's value, rather than the bare test tier's 4. The Section 4.1 checks score each
+# segment against a *local* neighbourhood (+-`window`, default 4), so m has to be comfortably
+# larger than 2*window+1 for "local" to mean anything; at m=8 the window spans the whole run and
+# the statistic picks up the cosine schedule's curvature instead of a local anomaly, which is what
+# caveat C1 records. Still seconds on a laptop CPU, still bitwise reproducible.
+#
+# Data budget: k = 12 datapoints/segment, so 18 x 12 + 24 val = 240 of the corpus's ~4,700.
+extends: ../tiers/test.yaml
+
+run_id: A
+notes: "phase 1a: glue-ing attack vs Section 4.1 checks, test scale, m=18"
+
+train:
+  # 30 steps/segment, not 3. Two measured reasons, both about making the segment-local statistics
+  # mean something (all measured at m=18, held-out calibration):
+  #
+  #   steps/seg   honest max |z| (displacement)   val-loss z at the splice vs its threshold
+  #        3               1.88                       7.05 vs 4.33  -> spurious detection
+  #       10               7.92 (segment 1)           0.23 vs 3.11
+  #       30               2.73                       4.39 vs 34.40
+  #
+  # At 3 the honest loss curve is almost noiseless (each segment moves it ~0.02 with no spread),
+  # so the continuity check measures z against dust and "detects" a same-stage splice -- which
+  # contradicts finding F1 and is an artifact of the segment length, not a real signal. At 10 the
+  # 20-step warmup covers segments 1-2 and their LR-normalized displacement sits well below the
+  # forward-only window at the series boundary, costing a false positive on segment 1. At 30 both
+  # go away, and 30 is comfortably above Adam's momentum horizon 1/(1-beta1) ~ 10 steps, which
+  # finding F6 identified as the floor for segment-local statistics generally.
+  steps_per_segment: 30
+  warmup_steps: 60           # 11.1% of the 540 total steps, as in Appendix E
+  log_every: 0
+
+protocol:
+  num_segments: 18   # the paper's m; glue_after defaults to m//2 = 9, the paper's splice point
+  n_val: 24          # 2x the segment size (k = 12)

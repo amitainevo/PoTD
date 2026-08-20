@@ -1,0 +1,331 @@
+"""Entry point: `python -m potd.cli <command> ...`.
+
+Commands land here as thin wrappers; the science lives in the modules. Later phases add
+`attack` and `verify` subcommands without changing this dispatch.
+"""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from pathlib import Path
+
+from . import constants, paths, report
+from . import spec as spec_mod
+
+TRANSCRIPTS_ROOT = paths.TRANSCRIPTS_ROOT
+
+
+def _add_config_args(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--config", required=True, help="path to a YAML config (may use `extends:`)")
+    p.add_argument("--set", dest="overrides", action="append", default=[], metavar="KEY=VALUE",
+                   help="dotted override, e.g. --set train.steps_per_segment=10 (repeatable)")
+
+
+def _load_spec(args) -> spec_mod.ExperimentSpec:
+    return spec_mod.load(args.config, args.overrides)
+
+
+def transcript_path(spec, name: str | None = None) -> Path:
+    return TRANSCRIPTS_ROOT / spec.tier / (name or spec.run_id)
+
+
+# ---------------------------------------------------------------------------------------
+
+def cmd_config(args) -> int:
+    spec = _load_spec(args)
+    print(report.markdown_table([spec.summary()]))
+    if args.full:
+        import json
+
+        print(json.dumps(spec.to_dict(), indent=2))
+    return 0
+
+
+def cmd_data(args) -> int:
+    from . import datapoints as datapoints_mod
+    from . import trainer as trainer_mod
+
+    spec = _load_spec(args)
+    p = trainer_mod.prepare(spec)
+    info = datapoints_mod.describe(p.base_index, p.partition)
+    info["s"] = p.seed_info["s"]
+    print(report.markdown_table([info]))
+    return 0
+
+
+def cmd_train(args) -> int:
+    from . import trainer as trainer_mod
+
+    spec = _load_spec(args)
+    root = Path(args.out) if args.out else transcript_path(spec, args.name)
+    print(report.markdown_table([spec.summary()]))
+    t = trainer_mod.train_honest(spec, root, overwrite=args.overwrite,
+                                 provenance_note=args.note)
+    rows = t.metrics_table()
+    report.emit(spec.tier, f"train-{root.name}", rows,
+                summary={"spec": spec.summary(), "transcript": str(root),
+                         "disk_bytes": t.disk_usage_bytes()})
+    return 0
+
+
+def cmd_measure(args) -> int:
+    from .metrics import weights as weight_metrics
+    from .transcript import Transcript
+
+    t = Transcript.load(args.transcript)
+    rows = weight_metrics.segment_displacements(t)
+    import numpy as np
+
+    disp = np.array([r["displacement"] for r in rows], dtype=float)
+    scores = weight_metrics.local_outlier_scores(disp)
+    for row, s in zip(rows, scores):
+        row["local_outlier_z"] = float(s)
+    meta = {r.index: r for r in t.records}
+    for row in rows:
+        rec = meta.get(row["checkpoint"])
+        if rec is not None:
+            row["val_loss"] = rec.metrics.get("val_loss")
+            row["source"] = rec.source
+    tier = t.manifest["spec"]["tier"]
+    report.emit(tier, f"weights-{Path(args.transcript).name}", rows,
+                summary={"transcript": str(args.transcript), "provenance": t.provenance})
+    return 0
+
+
+def cmd_attack_glue(args) -> int:
+    from .attacks import glue as glue_mod
+    from .transcript import Transcript
+
+    a = Transcript.load(args.a)
+    b = Transcript.load(args.b)
+    out = Path(args.out) if args.out else a.root.parent / constants.GLUED_RUN
+    glued = glue_mod.glue(a, b, out, glue_after=args.glue_after,
+                          b_start=args.b_start, overwrite=args.overwrite)
+    print(f"{glued}\n  {glued.provenance['note']}")
+    print(report.markdown_table(glued.metrics_table(),
+                                ["checkpoint", "step", "segment", "source"]))
+    return 0
+
+
+def cmd_checks(args) -> int:
+    from . import checks as checks_mod
+    from . import trainer as trainer_mod
+    from .transcript import Transcript
+
+    t = Transcript.load(args.transcript)
+    spec = checks_mod.claimed_spec(t)
+    prepared = trainer_mod.prepare(spec)
+    results, raw = checks_mod.cheap_checks(t, prepared, z_threshold=args.z_threshold)
+
+    print("== validation-loss trajectory (recomputed on the claimed D_v) ==")
+    print(report.markdown_table(raw["val_loss"]))
+    print("\n== weight displacement ==")
+    print(report.markdown_table(raw["displacement"]))
+    print("\n== Section 4.1 checks ==")
+    print(report.markdown_table(checks_mod.summarize(results)))
+    q = checks_mod.suspicious_segments(results)
+    print(f"\nsuspicious segments Q (cheap checks only): {q or 'none'}")
+
+    name = Path(args.transcript).name
+    report.emit(spec.tier, f"checks-{name}", checks_mod.summarize(results),
+                summary={"suspicious_segments": q, "transcript": str(args.transcript)},
+                print_table=False)
+    report.write_rows(report.result_dir(spec.tier, f"checks-{name}") / "val_loss.csv",
+                      raw["val_loss"])
+    report.write_rows(report.result_dir(spec.tier, f"checks-{name}") / "displacement.csv",
+                      raw["displacement"])
+    return 0
+
+
+def cmd_experiment(args) -> int:
+    spec = _load_spec(args)
+    phase = constants.PHASE_OF[args.name]
+    workdir = Path(args.workdir) if args.workdir else TRANSCRIPTS_ROOT / spec.tier / phase
+    calibrate = not args.no_holdout_calibration
+    if args.name == "glue":
+        from .experiments import glue_attack
+
+        out = glue_attack.run(spec, workdir, glue_after=args.glue_after,
+                              b_start=args.b_start, reuse=args.reuse,
+                              calibrate_on_holdout=calibrate,
+                              epsilon_replicates=args.replicates)
+    elif args.name == "memorization":
+        from .experiments import memorization as memorization_exp
+
+        out = memorization_exp.run(spec, workdir, reuse=args.reuse, replicates=args.replicates,
+                                   calibrate_on_holdout=calibrate,
+                                   branch_after=args.branch_after, glue_after=args.glue_after)
+    elif args.name == "addition":
+        from .experiments import data_addition
+
+        modes = tuple(args.modes.split(",")) if args.modes else ("extra_steps",)
+        out = data_addition.run(spec, workdir, reuse=args.reuse, replicates=args.replicates,
+                                calibrate_on_holdout=calibrate,
+                                modes=modes, retrain_forward=args.retrain_forward)
+    else:  # pragma: no cover - argparse restricts the choices
+        raise ValueError(f"unknown experiment {args.name}")
+
+    d = report.result_dir(spec.tier, f"{phase}-{args.name}")
+    for table, rows in out["tables"].items():
+        report.write_rows(d / f"{table}.csv", rows)
+        print(f"\n== {table} ==")
+        print(report.markdown_table(rows))
+    report.write_json(d / paths.SUMMARY_FILE, out["summary"])
+    verdicts = out["summary"].get("verdicts")
+    if verdicts:
+        print("\n== verdicts ==")
+        print(report.markdown_table([{"config": k, **v} for k, v in verdicts.items()]))
+    print(f"\nepsilon = {out['summary']['epsilon']:.3e} "
+          f"(from {len(out['summary']['epsilon_calibration_errors'])} honest re-executions)")
+    print(f"raw results: {d}")
+    return 0
+
+
+def cmd_figures(args) -> int:
+    """Render the paper's plot types from a results directory. No training, no transcripts.
+
+    Deliberately decoupled from the experiments: a figure is a view over `results/.../*.csv`, so
+    restyling or fixing a plot costs seconds instead of a re-run, and results measured weeks ago
+    still render.
+    """
+    from . import figures as figures_mod
+
+    only = tuple(args.only.split(",")) if args.only else None
+    if args.results_dir:
+        written, skipped = figures_mod.render_directory(args.results_dir, only=only)
+    else:
+        tier_dir = report.RESULTS_ROOT / args.tier
+        if not tier_dir.is_dir():
+            print(f"no results for tier '{args.tier}' at {tier_dir}")
+            return 1
+        written, skipped = figures_mod.render_tier(tier_dir, only=only)
+
+    for path in written:
+        print(f"wrote {path}")
+    for reason in skipped:
+        print(f"[skipped] {reason}")
+    print(f"\n{len(written)} figure(s) written, {len(skipped)} skipped")
+    return 0 if written else 1
+
+
+def cmd_check(args) -> int:
+    from .transcript import Transcript
+
+    t = Transcript.load(args.transcript)
+    problems = t.verify_integrity()
+    print(f"{t}\ncheckpoints: {t.num_checkpoints}  disk: {t.disk_usage_bytes() / constants.BYTES_PER_MB:.1f} MB")
+    if problems:
+        print("INTEGRITY FAILURES:")
+        for p in problems:
+            print(f"  {p}")
+        return 1
+    print("integrity: OK")
+    return 0
+
+
+def cmd_prune(args) -> int:
+    from .transcript import Transcript
+
+    t = Transcript.load(args.transcript)
+    keep = set(int(x) for x in args.keep.split(",")) if args.keep else set()
+    dropped = t.prune_optim(keep)
+    print(f"dropped optimizer state for checkpoints: {dropped or 'none'}")
+    print(f"disk now: {t.disk_usage_bytes() / constants.BYTES_PER_MB:.1f} MB")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    ap = argparse.ArgumentParser(prog="potd", description=__doc__)
+    sub = ap.add_subparsers(dest="command", required=True)
+
+    p = sub.add_parser("config", help="print the resolved configuration")
+    _add_config_args(p)
+    p.add_argument("--full", action="store_true")
+    p.set_defaults(func=cmd_config)
+
+    p = sub.add_parser("data", help="commit to D, derive s, and describe the partition")
+    _add_config_args(p)
+    p.set_defaults(func=cmd_data)
+
+    p = sub.add_parser("train", help="produce an honest transcript")
+    _add_config_args(p)
+    p.add_argument("--name", default=None, help="transcript directory name (default: run_id)")
+    p.add_argument("--out", default=None, help="explicit transcript path")
+    p.add_argument("--overwrite", action="store_true")
+    p.add_argument("--note", default="")
+    p.set_defaults(func=cmd_train)
+
+    p = sub.add_parser("measure", help="weight-space metrics for a transcript")
+    p.add_argument("--transcript", required=True)
+    p.set_defaults(func=cmd_measure)
+
+    p = sub.add_parser("attack", help="build a dishonest transcript")
+    asub = p.add_subparsers(dest="attack", required=True)
+    g = asub.add_parser("glue", help="splice run B's later checkpoints onto run A")
+    g.add_argument("--a", required=True, help="honest transcript A")
+    g.add_argument("--b", required=True, help="independent honest transcript B")
+    g.add_argument("--out", default=None)
+    g.add_argument("--glue-after", type=int, required=True, dest="glue_after")
+    g.add_argument("--b-start", type=int, default=None, dest="b_start")
+    g.add_argument("--overwrite", action="store_true")
+    g.set_defaults(func=cmd_attack_glue)
+
+    p = sub.add_parser("checks", help="run the Section 4.1 checks on a transcript")
+    p.add_argument("--transcript", required=True)
+    p.add_argument("--z-threshold", type=float, default=constants.Z_THRESHOLD, dest="z_threshold")
+    p.set_defaults(func=cmd_checks)
+
+    p = sub.add_parser("experiment", help="run a phase experiment end to end")
+    _add_config_args(p)
+    p.add_argument("name", choices=sorted(constants.PHASE_OF))
+    p.add_argument("--workdir", default=None)
+    p.add_argument("--glue-after", type=int, default=None, dest="glue_after")
+    p.add_argument("--b-start", type=int, default=None, dest="b_start")
+    p.add_argument("--branch-after", type=int, default=None, dest="branch_after",
+                   help="memorization only: last honestly-trained checkpoint before interpolation")
+    p.add_argument("--replicates", type=int, default=4,
+                   help="hardware-noise draws per re-execution (the paper uses 4 seeds)")
+    p.add_argument("--modes", default=None,
+                   help="addition only: comma-separated extra_steps,larger_batches")
+    p.add_argument("--no-holdout-calibration", action="store_true",
+                   dest="no_holdout_calibration",
+                   help="use the fixed z_threshold=4.0 instead of calibrating the outlier "
+                        "thresholds on a held-out honest run (for before/after comparisons)")
+    p.add_argument("--retrain-forward", action="store_true", dest="retrain_forward",
+                   help="addition only: retrain every later segment too (fully consistent "
+                        "transcript, more compute)")
+    p.add_argument("--reuse", action="store_true", help="reuse existing honest transcripts")
+    p.set_defaults(func=cmd_experiment)
+
+    p = sub.add_parser("figures", help="render the paper's plot types from a results directory")
+    p.add_argument("--results-dir", default=None, dest="results_dir",
+                   help="one phase directory, e.g. results/test/phase2-memorization")
+    p.add_argument("--tier", default="test",
+                   help="render every phase under results/<tier>/ (ignored with --results-dir)")
+    # Spelled out rather than imported from potd.figures, so building the parser for any other
+    # subcommand does not drag matplotlib in. figures.FIGURE_KINDS validates the value anyway.
+    p.add_argument("--only", default=None,
+                   help="comma-separated subset of: displacement, val_loss, "
+                        "memorization_matrix, retraining, decay")
+    p.set_defaults(func=cmd_figures)
+
+    p = sub.add_parser("check", help="verify transcript integrity hashes")
+    p.add_argument("--transcript", required=True)
+    p.set_defaults(func=cmd_check)
+
+    p = sub.add_parser("prune", help="drop optimizer states except --keep=0,9,10")
+    p.add_argument("--transcript", required=True)
+    p.add_argument("--keep", default="")
+    p.set_defaults(func=cmd_prune)
+
+    return ap
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

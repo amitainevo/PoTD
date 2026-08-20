@@ -1,0 +1,53 @@
+# TEST TIER -- compilation and logic only. Runs on a laptop CPU in seconds.
+#
+# Not a scientific configuration: the model is tiny and the corpus is Shakespeare, so
+# absolute losses are meaningless. Its job is to exercise every code path (seed derivation,
+# segment partitioning, checkpointing, resume, attacks, verification) cheaply and, in
+# strict-determinism mode, bitwise reproducibly so tests can assert exact equality.
+tier: test
+run_id: A
+notes: "test tier: tiny GPT on Shakespeare BPE, m=4 segments"
+
+model:
+  name: nanogpt
+  n_layer: 2
+  n_head: 2
+  n_embd: 64
+  block_size: 64
+  dropout: 0.0
+  bias: false
+  vocab_size: 50304
+
+data:
+  name: shakespeare
+  tokens_file: train.bin
+
+train:
+  micro_batch_size: 4
+  grad_accum_steps: 1          # 4 datapoints/step = 256 tokens/step
+  steps_per_segment: 10        # 4 segments x 10 steps = 40 steps total
+  learning_rate: 6.0e-4
+  min_lr: 6.0e-5               # cosine decays exactly 10x, as in Appendix E
+  warmup_steps: 4              # 10% of total steps, matching the paper's 2000/18000 ratio
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  grad_clip: 1.0
+  device: cpu                  # strict determinism is unreliable on mps
+  dtype: float32
+  compile: false
+  determinism: strict
+  hw_noise_replicate: 0
+  eval_micro_batch_size: 4
+  eval_datapoints: 32
+  log_every: 5
+
+protocol:
+  num_segments: 4              # m
+  n_val: 40                    # n_v = one segment's worth (k = 40)
+  alpha: 1.0                   # tiny corpus: measure everything
+  p_quantiles: [0.1, 0.2]
+  beta: 2
+  sigma: 1
+  epsilon: null
+  s_rand: 0

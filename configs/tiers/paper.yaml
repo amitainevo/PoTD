@@ -1,0 +1,65 @@
+# PAPER TIER -- the configuration reported in the paper, for the final comparison run.
+#
+# Section 5: "GPT-2 with 124M parameters ... trained on the OpenWebText dataset ... a batch
+# size of 491,520 tokens and train for 18,000 steps (~8.8B tokens), which is just under
+# 1 epoch of training, saving a checkpoint every 1000 steps."
+# Appendix E: "a cosine learning rate schedule that decays by a factor of 10x by the end of
+# training, with a linear warmup of 2000 steps to a peak learning rate of 0.0006."
+# Hardware: "4 NVIDIA A40 GPUs."
+#
+# 491,520 tokens/step = 480 datapoints x 1024 tokens; with grad_accum_steps=40 and
+# micro_batch_size=12 that is 480 datapoints/step regardless of world size (the trainer
+# divides grad accumulation by world size, so 1 GPU and 4 GPUs consume identical data).
+tier: paper
+run_id: A
+notes: "paper-exact: GPT-2 124M / OpenWebText / 18k steps @ 491,520 tokens"
+
+model:
+  name: nanogpt
+  n_layer: 12
+  n_head: 12
+  n_embd: 768
+  block_size: 1024
+  dropout: 0.0
+  bias: false
+  vocab_size: 50304
+
+data:
+  name: openwebtext
+  tokens_file: train.bin
+  pools:
+    # Undisclosed data for the data-addition attack (Section 6): "50% additional data from
+    # the same distribution (OpenWebText)" and "5% additional data from different
+    # distribution (Github)" -- the Github component of the Pile.
+    owt_reserve: data/openwebtext_reserve/train.bin
+    github: data/pile_github/train.bin
+
+train:
+  micro_batch_size: 12
+  grad_accum_steps: 40         # 480 datapoints/step -> 491,520 tokens/step
+  steps_per_segment: 1000      # checkpoint every 1000 steps
+  learning_rate: 6.0e-4
+  min_lr: 6.0e-5
+  warmup_steps: 2000
+  weight_decay: 0.1
+  beta1: 0.9
+  beta2: 0.95
+  grad_clip: 1.0
+  device: cuda
+  dtype: bfloat16
+  compile: true
+  determinism: realistic       # the paper's irreducible hardware noise c ~ C
+  hw_noise_replicate: 0
+  eval_micro_batch_size: 8
+  eval_datapoints: 512
+  log_every: 50
+
+protocol:
+  num_segments: 18             # m = 18,000 / 1000
+  n_val: null                  # -> k datapoints (one segment's worth)
+  alpha: 0.01                  # "e.g. alpha = 1%"
+  p_quantiles: [0.1, 0.2]      # Appendix G.3
+  beta: 2
+  sigma: 2
+  epsilon: null                # calibrated from honest re-executions
+  s_rand: 0
