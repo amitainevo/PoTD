@@ -68,13 +68,58 @@ SHADOW_SHARED = "B-shared-init"         # phase-2 shadow run, W_0 shared with HO
 HONEST_LABELS = (HONEST_RUN, "honest", "HONEST")
 
 # --- experiment -> phase directory ----------------------------------------------------
-PHASE_OF = {"glue": "phase1a", "addition": "phase1b", "memorization": "phase2"}
+PHASE_OF = {"glue": "phase1a", "addition": "phase1b", "memorization": "phase2",
+            "subtraction": "phase3", "verify": "phase5"}
+
+# --- Appendix A.1 compute accounting (phase 5) ----------------------------------------
+# The Verifier's cost is measured in FLOPs against the model's own per-token FLOP count
+# (adapter.flops_per_token(), the PaLM 6N + 12LHQT figure). A forward-only (inference) pass costs
+# this fraction of a training step's forward+backward -- exactly 1/3 under that formula, and the
+# ratio the paper budgets inference at. Not a tunable; see potd/cost.py.
+INFERENCE_FLOP_FRACTION = 1.0 / 3.0
 
 # --- Section 6 data-addition attack ---------------------------------------------------
 # How the Prover hides the extra data: more optimizer steps, or fatter batches.
 ADDITION_MODES = ("extra_steps", "larger_batches")
 # The paper's two arms: +50% from the same distribution, +5% from a different one.
 ADDITION_FRACTIONS = {"same_dist": 0.50, "other_dist": 0.05}
+
+# --- Section 6 data-subtraction attack ------------------------------------------------
+# The Prover claims a full segment but trains on only (1 - kappa) of it. How it spends the
+# reduced data is unspecified (ambiguity #3), so both conventions are reported:
+#   resample_retained  keep the declared step count and batch size, refilling the segment's
+#                      slots by cycling the retained subset in consumption order. Compute and
+#                      weight-change stay ~unchanged; only the memorization signal moves.
+#   fewer_steps        take proportionally fewer optimizer steps at the declared batch size.
+SUBTRACTION_MODES = ("resample_retained", "fewer_steps")
+# The paper's four subtraction rates kappa (Section 6 / App G.3).
+SUBTRACTION_FRACTIONS = (0.0, 0.05, 0.5, 0.95)
+
+# --- Appendix F memorization plots (figure-only) -------------------------------------
+# The two quantile-fraction plots the paper draws over dM: F.2 is the fraction of a
+# segment's points ABOVE the D_v median ("highlights the diagonal"), F.3 the fraction
+# BELOW the D_v 10th percentile ("uniqueness of the matching diagonal segment"). These are
+# the paper's App-F plot definitions, not tunables; the FBQ/lambda bound they anticipate is
+# built in phase 3 (task T10).
+APPENDIX_F_QUANTILES = ((0.5, "above"), (0.1, "below"))
+
+# --- Section 4.2 lambda subtraction bound (phase 3) -----------------------------------
+# lambda(Pi_i, p, W_i) = FBQ(Pi_i, p, W_i) / FBQ(D_v, p, W_i) estimates an upper bound on the
+# fraction of segment i secretly dropped. The `subtraction_bound` check flags a segment whose
+# lambda exceeds an honest-calibrated threshold (max honest lambda * THRESHOLD_MARGIN, floored),
+# exactly as the z-thresholds are calibrated. LAMBDA_THRESHOLD is only the fallback used when
+# nothing has been calibrated -- like Z_THRESHOLD, every experiment prefers the held-out value.
+# SUBTRACTION_P is the quantile the detection flag uses; the raw lambda table reports both
+# p in {0.1, 0.2} (App G.3). App G.3 also fixes alpha = 0.01 and 20 random seeds -- the
+# 20-seed sweep is a full-scale task (G8 in docs/FULL-SCALE.md), not a laptop run.
+SUBTRACTION_P = 0.1
+LAMBDA_THRESHOLD = 0.5
+# Floor for the calibrated lambda threshold (max honest lambda * THRESHOLD_MARGIN, floored here).
+# lambda lives on a 0..~2 scale, not the z-score scale, so it needs its own floor rather than
+# Z_FLOOR (3.0, which lambda never reaches). This is a degeneracy guard against an honest run whose
+# lambda is ~0 -- analogous to EPSILON_FLOOR -- not a detection knob. Deviation D9 (docs/PROGRESS.md
+# §5b): the paper gives no numeric lambda cut-off, so the calibration rule (margin, floor) is ours.
+LAMBDA_FLOOR = 0.1
 
 # --- presentation ---------------------------------------------------------------------
 BYTES_PER_MB = 1e6

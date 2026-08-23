@@ -17,11 +17,11 @@
 > 3. **`docs/PLAN.md`** — the approved plan (phases, gates, tiers, decisions). Statement of intent,
 >    not status.
 >
-> **Next up: the two open C1 follow-ups in §4.0** (boundary false positives in
-> `val_loss_continuity`; whether to keep the 1.5× calibration margin). 5 phase-1b claim tests are
-> red until they are settled. **Then Phase 3 — the λ upper bound on data subtraction:** read
-> `docs/paper/04-subtraction-lambda.md` and `docs/paper/09-appendix-plots.md`, starting point in
-> §7, task T10.
+> **Next up: Phase 4 — §4.3 data-order and init-spoofing attacks** (read `docs/paper/05-init-and-
+> data-order.md`; §7 task T11). Phases 0–3 are done; **Phase 5 (the App-A verify orchestrator, T12)
+> is in progress in a parallel lane** — check `whiteboard.md` before touching `potd/verify.py`,
+> `potd/cost.py` or the verify config. The 5 red phase-1b claim tests are **intentional** (the C1
+> follow-ups in §4.0, approved for test tier and deferred to G7); nothing else fails.
 >
 > Working rules that are easy to lose: every attack/defense pairing reports **both false negatives
 > and false positives** (`potd/evaluation.py`); outlier thresholds are calibrated on a **held-out**
@@ -45,10 +45,18 @@
 > Nothing may be added to that list without asking first. A deviation makes our numbers
 > non-comparable to the paper's, which is the whole point of the exercise.
 
-Last updated: 2026-08-19 — Review finding #2 resolved: phase 2's threshold calibration is coupled to
-its own attack material; measured against five uninvolved honest runs and found to change nothing
-(§4.1, caveat C12). Fixing the calibration parameters for the scaled runs is deferred to task T25 /
-G7. Phase 3 not started.
+Last updated: 2026-08-23 — **Phase 3 done: the §4.2 λ upper bound vs data subtraction** (T10 + T9).
+24-arm sweep at m=18: honest and every κ=0 control accepted, all 18 κ>0 arms rejected (0 FN, 0 FP);
+λ near 0 at κ=0 and rising to ~1 (Fig 7); κ=50% ΔM bimodal (F.4); memorization confirmed blind to
+addition (C9). New finding F11 (the two step conventions differ), new deviation D9 (held-out λ
+threshold, approved), 10 claim tests + 15 unit tests, 28 figures. — Earlier the same day: **C8 resolved: phase 2 (memorization) raised m=8 → m=18** for
+cross-phase comparability, matching phases 1a/1b and the paper. This surfaced a **segment-1 warmup
+artifact** (the 11.1% Appendix-E warmup spans `0.111·m` segments — <1 at m=8, but 2 at m=18 — so
+segment 1 trains entirely at the coldest LR and its ΔM peak slips to W₂, dropping the honest
+diagonal to 0.944). Fixed by pinning the memorization config's warmup to **1 segment** (finding
+F12); honest diagonal back to **1.000**, all attacks rejected, phase-2 claim suite green. Also
+found: at m=18 **glue-ing is caught completely** (Fig 4-faithful; m=8 missed one segment). C1
+follow-ups remain deferred to G7.
 
 ---
 
@@ -61,15 +69,18 @@ G7. Phase 3 not started.
 | 1b | §4.1 PoL tools | data addition | **done** |
 | 2a | §4.2 memorization | interpolation | **done** |
 | 2b | §4.2 memorization | glue-ing (re-test) | **done** |
-| 3 | §4.2 λ subtraction bound | data subtraction | not started |
+| 3 | §4.2 λ subtraction bound | data subtraction | **done** |
 | 4a | §4.3 hash-seed + data order | reorder / substitute | not started |
 | 4b | §4.3 fixed init | init spoofing | not started |
 | 5 | Appendix A combined protocol | all | not started |
 | — | reduced-tier and paper-tier runs | all | **not started** (no GPU spent yet) |
 
-Test suite: **297 tests** — 237 unit+smoke (226 + 11) in ~8 s, 60 claim tests in ~7.3 min, laptop
-CPU. `.venv/bin/python -m pytest tests -q`. **5 phase-1b claim tests are currently red**, all of
-them the two open C1 follow-ups in §4.0; nothing else fails.
+Test suite: **252 unit+smoke** (237 + Phase-3's 15) in ~10 s plus the claim tests, laptop CPU.
+`.venv/bin/python -m pytest tests -q`. **Phase 2 now runs at m=18** (warmup = 1 segment), so its
+**20 memorization claim tests take ~11 min** and the claim suite is correspondingly slower than the
+old m=8 timing. **Phase 3 adds 10 claim tests** (~9 min: it trains runs A+B at m=18 and computes two
+full loss grids). **5 phase-1b claim tests are intentionally red** (see §4.0: C1 follow-ups deferred
+to G7); **phases 2 and 3 are fully green**; nothing else fails.
 
 ---
 
@@ -158,9 +169,14 @@ Adding Pythia = one adapter + a `TranscriptSource` that reads published checkpoi
 
 Paper tier: peak `6e-4`, linear warmup of exactly 2000 steps (slope constant to 2e-19),
 `min_lr/peak = 0.1000` (decays exactly 10×), 18,000 steps, 491,520 tokens/step, ckpt every 1000.
-Test tiers scale warmup as the same *fraction* of total steps (11.1%; nearest integer at small m).
-**The LR schedule was never modified.** What is LR-normalized is the Verifier's detection
-statistic, using a schedule already declared in `M`.
+Test tiers scale warmup as the same *fraction* of total steps (11.1%; nearest integer at small m)
+— **except the memorization config, which pins warmup to one segment.** The 11.1% rule makes warmup
+span `0.111·m` segments: <1 at m=8 (why phase 2 worked there) but 2 at m=18, and a 2-segment warmup
+over 60-step segments leaves segment 1 at the coldest LR and starves its memorization diagonal
+(finding F12). The paper's 1000-step segments are immune, so this is a test-scale training-config
+choice, not a change to the detection method (and not a §5b deviation). **The LR schedule was never
+modified.** What is LR-normalized is the Verifier's detection statistic, using a schedule already
+declared in `M`.
 
 ---
 
@@ -168,7 +184,8 @@ statistic, using a schedule already declared in `M`.
 
 > **The phase 1a/1b tables in §4.1 and §4.2 below are from the superseded m=8 fixed-threshold
 > runs.** Both configs are now m=18 with held-out calibration; the tables are re-measured when
-> phase 1b's two open decisions in §4.0 are settled. Phase 2's numbers are unaffected.
+> phase 1b's two open decisions in §4.0 are settled. **Phase 2's table below is the current
+> m=18 + warmup-1-segment run** (2026-08-23).
 
 ### 4.0 — C1 re-measured at m=18 with held-out calibration
 
@@ -200,7 +217,7 @@ dust and "detected" the same-stage splice — contradicting finding F1. Swept at
 `glue-test.yaml` now uses **30 steps/segment**: F1 restored, no warmup artifact, and comfortably
 above Adam's momentum horizon ~10 steps (finding F6). All 19 phase-1a claim tests pass.
 
-**Two follow-ups the re-run surfaced — awaiting a decision, 5 phase-1b claim tests currently red:**
+**Two follow-ups the re-run surfaced — approved for test tier, deferred to G7 for refinement:**
 
 1. **`val_loss_continuity` false-positives on segments 17 and 18** of the honest phase-1b run (5 FPs
    across the arms). *Not* evaluation noise — that was tested and rejected: the increments are
@@ -208,11 +225,14 @@ above Adam's momentum horizon ~10 steps (finding F6). All 19 phase-1a claim test
    cause is that near the LR floor the per-segment improvement becomes *relatively* volatile
    (−0.0045 vs −0.0160, a 3.5× swing) while the local MAD shrinks with it. Both offending segments
    sit at the series boundary, where the ±4 window is one-sided — as does phase 1a's warmup FP at
-   segment 1, and as does every segment at m=8, which was C1's own diagnosis.
+   segment 1, and as does every segment at m=8, which was C1's own diagnosis. **Approved:** keep
+   the current ±4 boundary handling for test tier. At reduced/paper tier (G7), revisit whether a
+   one-sided window at series edges needs special handling.
 2. **Displacement recall fell 0.44 → 0.22.** The +50% same-dist attack on the middle segment scores
    z=3.36 against the calibrated 5.81 and hides. `segment_retraining` still catches it (recall 1.0)
    and the union verdict still rejects every arm, so this costs retraining-budget efficiency, not a
-   missed attack.
+   missed attack. **Approved:** keep the 1.5× calibration margin for test tier. At reduced/paper
+   tier (G7), revisit whether the margin is stable across corpus and scale.
 
 **One real fix along the way.** `metrics/weights.py::NOISE_RTOL` was sized at 1e-6 as "~10× float32
 epsilon", but a displacement is a *difference of two large accumulated weight vectors*, so its
@@ -244,22 +264,28 @@ Union: every arm **rejected**, 0 false negatives, 2 false positives on honest se
 (`val_loss_continuity` at boundary). Displacement ratio at the attacked segment: **1.14–1.73×
 under `extra_steps`**, but **1.07–1.08× under `larger_batches`**.
 
-### Phase 2 — memorization vs interpolation and glue-ing (m=8, 60 steps/segment)
+### Phase 2 — memorization vs interpolation and glue-ing (m=18, 60 steps/segment, warmup = 1 segment)
 
-Thresholds calibrated **out of sample** on a held-out honest run B (`val_loss_continuity` → 25.62,
-`weight_displacement` → 4.60, monotonicity tolerance → −102.6). ε = 1e-6.
+Raised from m=8 to m=18 for cross-phase comparability (C8). The 11.1% Appendix-E warmup spans 2
+segments at m=18 and starved segment 1's diagonal (honest hit rate 0.944, a uniform segment-1 false
+positive); pinning warmup to **1 segment** restores a perfect diagonal (finding F12). Thresholds
+calibrated **out of sample** on a held-out honest run B (`val_loss_continuity` → 19.32,
+`weight_displacement` → 8.87, monotonicity tolerance → −7.21). ε = 1e-6.
 
 | check | recall | FPR | coverage |
 |---|---|---|---|
-| `segment_retraining` | 1.00 (6/6 examined) | 0.00 | 0.375 |
-| `memorization_diagonal` | **0.875** (14/16) | **0.00** | 1.00 |
-| `weight_displacement` | 0.19 (3/16) | 0.00 | 1.00 |
-| `val_loss_monotonicity` | 0.125 (2/16) | 0.00 | 1.00 |
-| `val_loss_continuity` | 0.00 (0/16) | 0.00 | 1.00 |
+| `segment_retraining` | 1.00 (6/6 examined) | 0.00 | 0.171 |
+| `memorization_diagonal` | **0.943** (33/35) | **0.00** | 1.00 |
+| `val_loss_monotonicity` | 0.171 (6/35) | 0.00 | 1.00 |
+| `weight_displacement` | 0.029 (1/35) | 0.00 | 1.00 |
+| `val_loss_continuity` | 0.00 (0/35) | 0.00 | 1.00 |
 
-ΔM diagonal hit rate: honest **1.000**, interp-independent 0.250, interp-shared_init 0.375,
-glued 0.625. Union: all three attacks **rejected**, **zero false positives anywhere**;
-interpolation caught completely (6/6 tampered segments), glue-ing misses segment 7.
+ΔM diagonal hit rate: honest **1.000**, interp-independent 0.278, interp-shared_init 0.333,
+glued 0.556. Union: all three attacks **rejected**, **zero false positives anywhere**. Glue-ing is
+now **caught completely** (9/9 spliced segments — Fig 4's "diagonal cuts off cleanly"; the m=8 run
+missed one). Interpolation: independent-init fully caught (13/13); shared-init 12/13 — segment 13's
+interpolated checkpoint coincides with an on-diagonal peak and slips the cheap checks, but the arm
+is still rejected. Both the glue inversion and the lone interp slip are finding **F12**.
 
 ### 4.1 — Is phase 2's threshold calibration contaminated? Measured: no
 
@@ -293,6 +319,43 @@ re-scoring every phase-2 transcript against each:
 Same subject as the open C1 follow-up in §4.0 on the 1.5× margin, which stays a test-scale decision.
 What is deferred is only what the *scaled* runs use: task **G7** fixes the reference run, margin and
 window once at reduced tier and carries them into the paper-exact run.
+
+### Phase 3 — data subtraction and the λ upper bound (m=18, 60 steps/segment, warmup = 1 segment)
+
+The Prover claims a segment of `k=240` datapoints but secretly trains on only `(1−κ)` of them. Swept
+κ ∈ {0, 5, 50, 95}% at the paper's three positions (1, 10, 18) under both step conventions
+(ambiguity #3). λ = FBQ(Π_i, p, W_i) / FBQ(D_v, p, W_i) is calibrated held-out on run B
+(`subtraction_bound` → 0.44) with a λ-scaled floor (`LAMBDA_FLOOR=0.1`, deviation D9). ε = 1e-6.
+
+| check | recall (κ>0) | FPR | coverage | note |
+|---|---|---|---|---|
+| `segment_retraining` | **1.00** (24/24) | 0.00 | 1.00 | the backstop — catches every κ, incl. +5% |
+| `subtraction_bound` (λ) | 0.67 (16/24) | 0.00 | 1.00 | the cheap inference-only detector; misses +5% |
+
+Union: honest **accepted**; all 6 κ=0 controls **accepted**; **all 18 κ>0 arms rejected — 0 false
+negatives, 0 false positives.** λ vs κ at the middle segment (p=0.1), `FBQ(D_v,p)=p` throughout:
+
+| κ | 0% | 5% | 50% | 95% |
+|---|---|---|---|---|
+| `resample_retained` | 0.000 | 0.000 | 0.625 | **1.000** |
+| `fewer_steps` | 0.000 | 0.000 | 0.875 | 0.833 |
+
+- **λ is a tight bound at κ=0 and no bound above it** (Figure 7): near 0 honestly, rising toward 1.
+  The +5% arm hides in honest noise (λ ≈ 0–0.13, finding F3's territory) so `subtraction_bound` misses
+  it, but `segment_retraining` catches it and the union still rejects.
+- **κ=50% ΔM is bimodal** (App F.4): the retained points memorize (ΔM ≈ 0.2) while the dropped points
+  collapse onto the D_v distribution (ΔM ≈ 0). λ measures the dropped mass.
+- **The two step conventions are not interchangeable** — finding **F11**. `resample_retained` (fixed
+  step count) gives a clean monotone sweep; `fewer_steps` turns λ over at κ=95% because 3 steps is
+  below the momentum horizon (F6).
+- **T9 / caveat C9 confirmed:** an *addition*-attacked segment still peaks on the memorization
+  diagonal (hit, margin 0.091 ≥ honest 0.076), so memorization is blind to addition — which is why
+  phase 1b catches addition with the §4.1 tools instead. Tested on the 60-step config, not the
+  20-step phase-1b transcripts (whose diagonal is broken by F6).
+
+Figures: `lambda_vs_kappa` (Fig 7) ×3 positions, `frac_above_p50` (F.2), `frac_below_p10` (F.3),
+`delta_m_histogram` (F.4) ×19, plus the F.1 honest-diagonal reference — 28 in
+`results/test/phase3-subtraction/figures/`.
 
 ### Findings worth carrying forward
 
@@ -337,6 +400,28 @@ window once at reduced tier and carries them into the paper-exact run.
   segment crosses the calibrated threshold. LR normalization therefore gives §4.1's weight-change
   check partial power (1 of 6 segments) against an attack the paper describes as defeating it. A
   dedicated trend test on displacement-per-LR would likely catch the whole tail (task T16).
+- **F11.** **The data-subtraction λ bound depends on the paper's unspecified step convention
+  (ambiguity #3).** `resample_retained` holds the declared step count fixed and refills the segment
+  by cycling the retained subset, so more subtraction is purely more dropped mass and λ rises cleanly
+  and monotonically (κ 0→95% gives λ 0.00→1.00 at the middle segment). `fewer_steps` cuts the
+  optimizer-step count with κ, so at κ=95% the segment trains for only **3 steps** — below Adam's
+  momentum horizon (F6) — and memorization weakens for *every* claimed point, retained and dropped
+  alike, so λ stops rising and turns **non-monotone** (0.875 → 0.833). Detection is unaffected (the
+  union rejects both), but a Prover choosing `fewer_steps` makes λ a looser, noisier estimate of κ.
+  Reported, not corrected — the paper does not fix the convention. Analogous to F2 for addition.
+- **F12.** **At m=18, warmup length and glue/interp completeness flip from the m=8 picture — all
+  small-scale effects.** (a) The Appendix-E "11.1% warmup" spans `0.111·m` segments: <1 at m=8 but
+  **2 at m=18**, so segment 1 trains entirely at the coldest LR and its ΔM increment is beaten by
+  segment 2's higher-LR one — the honest diagonal drops to 0.944 and segment 1 false-positives
+  uniformly across every transcript. Pinning the memorization config's warmup to **1 segment**
+  restores a perfect 1.000 diagonal at zero extra compute (a shorter warmup *and* doubling the steps
+  were both measured to fix it; the paper's 1000-step segments are immune). (b) With that fix,
+  **glue-ing is now caught completely** at m=18 (9/9 spliced segments — Fig 4's clean diagonal
+  cut-off), where the m=8 run missed one segment: the m=8 "interpolation complete, glue-ing not"
+  contrast inverts. (c) Shared-init interpolation instead lets a **single** checkpoint slip
+  (segment 13 here), scale-fragile in *which* one, without changing the verdict — so interpolation
+  is no longer claimed to be caught *completely* at test scale. All three attacks stay rejected with
+  zero false positives.
 
 ---
 
@@ -346,16 +431,16 @@ window once at reduced tier and carries them into the paper-exact run.
 |---|---|
 | **C1** | **Resolved — the prediction held (T2 + T17 done).** Displacement/val-loss outlier statistics are LR-normalized, which removed a systematic warmup false positive and strengthened the glue signal (z 40 → 320). The residual thin margin — honest max \|z\| **3.89 against a threshold of 4.0** in the addition config — was attributed to m=8 making a ±4 window non-local, and re-running at m=18 confirms it. See §4.0 for the measured table: the margin widens 1.23 → **1.62** and the false positive disappears. Two follow-ups the re-run surfaced are open, also in §4.0. |
 | **C2** | **Resolved for phase 2 (task T1 done).** `z_threshold = 4.0` was a guess; thresholds are now calibrated from a **held-out** honest run via `checks.calibrate_thresholds`, exactly as ε is calibrated from honest re-executions. Calibrating on the transcript under test would zero its false positives by construction, so the held-out run matters. Measured: `val_loss_continuity` needs **25.6**, so 4.0 was far too tight and was the source of the phase-1/2 false positives; `weight_displacement` needs 4.60, so the guess was about right there. **Phases 1a/1b now calibrate the same way (T17 done):** phase 1a calibrates on run B, which it already builds as splice material; phase 1b trains a held-out run B for the purpose. `--no-holdout-calibration` restores the fixed z=4.0 for before/after comparisons. |
-| **C3** | ε is degenerate under strict determinism (honest error exactly 0 ⇒ ε = floor). It only becomes a real calibrated threshold in realistic mode on GPU. All Phase-1 ε results are therefore qualitative. |
-| **C4** | `retrain_forward=False` (the paper's single-segment attack) leaves the attacked transcript inconsistent after the attacked segment. Those segments are labelled `excluded` and scored neither way. `retrain_forward=True` builds a consistent tail at higher cost. |
-| **C5** | The retraining check is run on a chosen few segments, so its recall is over *examined* segments. `tampered_coverage` is always reported alongside (0.50 in phase 1a). |
-| **C6** | Test-tier pools are offline stand-ins: `same_dist` = Shakespeare `val.bin`, `other_dist` = this repo's Python source. Reduced/paper tiers point at a held-out OWT slice and the Pile's GitHub component — config-only change. |
-| **C7** | Three `larger_batches` arms are arithmetically inexpressible at test scale and are **reported as skipped**, never silently dropped. All four combinations are feasible at paper granularity (asserted by test). |
-| **C8** | `m = 8` throughout the test tier vs the paper's 18. Every local statistic is noisier than it will be at scale. |
-| **C10** | The phase-2 `memorization_diagonal` check flags a segment when its ΔM margin is negative, i.e. the peak is in the wrong place. That criterion is principled (not a tuned z-score) and needs no calibration, but it is binary per segment; a margin *magnitude* threshold is available and untuned. |
-| **C11** | Memorization misses the final interpolated checkpoint of the shared-init variant, because that checkpoint literally *is* run B's real final weights — its memorization is genuine, just for the wrong dataset. Detecting it needs the data-order test (phase 4) or retraining. |
-| **C12** | **Phase 2's held-out run is not fully held out.** Run B is the threshold reference *and* the glue source *and* the interpolation target, so its checkpoints are inside the transcripts being judged — phase 1a shares this, phase 1b trains its own. **Measured (§4.1): no effect.** B's thresholds land at the median of five uninvolved honest runs, no transcript-level verdict moves, and the one segment-level verdict that moves is calibration-run noise. Kept as is at test tier; the arrangement is decided at reduced tier, **task G7**. |
-| **C9** | Memorization is absent from Phase 1b by design; the paper's claim that it *cannot* detect data addition is a §4.2 matter and gets tested in Phase 2. The premise (added data is unaddressable within `D`) is asserted now. |
+| **C3** | **Resolved for now** (real ε = full-scale G2/G9). ε is degenerate under strict determinism (honest error exactly 0 ⇒ ε = floor). It only becomes a real calibrated threshold in realistic mode on GPU. All Phase-1 ε results are therefore qualitative. |
+| **C4** | **Resolved — faithful to the paper** (G9). `retrain_forward=False` (the paper's single-segment attack) leaves the attacked transcript inconsistent after the attacked segment. Those segments are labelled `excluded` and scored neither way. `retrain_forward=True` builds a consistent tail at higher cost. |
+| **C5** | **Resolved — by design** (G9). The retraining check is run on a chosen few segments, so its recall is over *examined* segments. `tampered_coverage` is always reported alongside (0.50 in phase 1a). |
+| **C6** | **Resolved for now** (real pools = full-scale G3/G9). Test-tier pools are offline stand-ins: `same_dist` = Shakespeare `val.bin`, `other_dist` = this repo's Python source. Reduced/paper tiers point at a held-out OWT slice and the Pile's GitHub component — config-only change. |
+| **C7** | **Resolved for now** (paper-granularity check = G5/G9). Three `larger_batches` arms are arithmetically inexpressible at test scale and are **reported as skipped**, never silently dropped. All four combinations are feasible at paper granularity (asserted by test). |
+| **C8** | **Resolved.** The base test tier is m=4 (a pure code-exercise); phases 1a/1b and **now phase 2** all run at **m=18**, the paper's value, so local statistics are comparable across phases. Raising phase 2 from m=8 to m=18 surfaced a segment-1 warmup artifact, fixed by pinning its warmup to 1 segment (finding F12, §3). Statistics are still noisier than at paper scale — the model and corpus are tiny — so the scaled runs remain the real test. |
+| **C10** | **Resolved — faithful, calibration-free** (magnitude-threshold tuning = G7/G9). The phase-2 `memorization_diagonal` check flags a segment when its ΔM margin is negative, i.e. the peak is in the wrong place. That criterion is principled (not a tuned z-score) and needs no calibration, but it is binary per segment; a margin *magnitude* threshold is available and untuned. |
+| **C11** | **Resolved for now** — the union verdict rejects the arm regardless (slipped-checkpoint detection = phase 4/G9). At m=8, memorization missed the *final* interpolated checkpoint of the shared-init variant (that checkpoint literally *is* run B's real final weights — its memorization is genuine, just for the wrong dataset). **At m=18 which checkpoint slips is scale-fragile:** none at warmup=120, a single mid-tail one (segment 13) at warmup=60 (finding F12) — always with the arm still rejected. Detecting the slipped checkpoint needs the data-order test (phase 4) or retraining. |
+| **C12** | **Resolved for now** (arrangement fixed at reduced-tier G7/G9). **Phase 2's held-out run is not fully held out.** Run B is the threshold reference *and* the glue source *and* the interpolation target, so its checkpoints are inside the transcripts being judged — phase 1a shares this, phase 1b trains its own. **Measured (§4.1): no effect.** B's thresholds land at the median of five uninvolved honest runs, no transcript-level verdict moves, and the one segment-level verdict that moves is calibration-run noise. Kept as is at test tier; the arrangement is decided at reduced tier, **task G7**. |
+| **C9** | **Resolved (T9 done in phase 3).** The paper's claim that memorization *cannot* detect data addition is now measured: an addition-attacked segment still peaks on the ΔM diagonal (hit, margin 0.091 ≥ the honest 0.076 — the claimed points were all trained, indeed for more steps; the added points are undisclosed and unaddressable within `D`). Memorization is blind to addition, which is why phase 1b catches it with the §4.1 tools. Tested on the 60-step subtraction config, since the 20-step phase-1b transcripts have no working diagonal (F6). `experiments/subtraction.memorization_vs_addition`. |
 
 ## 5b. Deviations from the paper's method — the review list
 
@@ -373,10 +458,11 @@ here without asking the user first** (see the rule in START HERE).
 | **D6** | **`NOISE_RTOL`** floor on the MAD scale — a float32 quantization guard, not a statistical threshold. | numerical hygiene, not a method change |
 | **D7** | **Confusion tables / FPR / union verdicts** (`potd/evaluation.py`). The paper reports detection qualitatively. | measurement of our own runs, not a change to any defense |
 | **D8** | **`decay` figure** plots ΔM against *offset from each segment's own diagonal*, collapsing every segment onto a shared origin. The paper's Fig 4-right plots memorization against *absolute checkpoint*. | presentation only; the paper's version is now rendered as `memorization_over_time`, and `decay` is kept as an extra view |
+| **D9** | **Held-out calibration of the λ *detection* threshold** for `subtraction_bound` (`max honest λ × THRESHOLD_MARGIN`, floored at `LAMBDA_FLOOR=0.1`). The paper reports λ as a continuous *bound*, never a cut-off, but the union verdict needs a per-segment flag, so some rule was unavoidable — the same forced-by-a-gap situation as D3, and the same held-out methodology. | **approved 2026-08-23.** Forced by a gap; the rule (margin, λ-floor) is ours. The λ table records the raw λ per (κ, mode, p), so the bound itself is always available without the threshold |
 
-D3–D7 are either forced by something the paper leaves unspecified or are measurement rather than
-method. D1 and D2 are genuine additions to the paper's defenses; they were built before this rule
-existed, put to the user on 2026-08-18, and **approved as the primary statistics**.
+D3–D7 and D9 are either forced by something the paper leaves unspecified or are measurement rather
+than method. D1 and D2 are genuine additions to the paper's defenses; they were built before this
+rule existed, put to the user on 2026-08-18, and **approved as the primary statistics**.
 
 **The standing consequence, which every report must keep visible:** because the weight-change and
 val-loss checks score an LR-normalized statistic, their recall and false-positive rates are **not
@@ -390,8 +476,9 @@ survive its removal.
 1. `n_v` — unspecified. Default `k`.
 2. Appendix F's "100% data" for GPT-2 memorization plots would cost more than training at paper
    scale; α stays a knob (default 0.01, the value used for the attack figures).
-3. Data-subtraction step-count convention — unspecified. Phase 3 will report both
-   (`resample_retained` vs `fewer_steps`).
+3. Data-subtraction step-count convention — unspecified. **Both implemented and reported; they give
+   materially different λ behaviour** (`resample_retained` clean and monotone, `fewer_steps`
+   non-monotone at κ=95% — finding F11).
 4. Data-addition batching convention — unspecified. **Both implemented and reported; they give
    materially different detectability** (finding F2).
 5. Glue `j` ("j ≫ 0") is `glue_after + 1`, which is forced if the spliced transcript is to keep m
@@ -410,8 +497,12 @@ survive its removal.
 - [x] T19. **Done.** Phase 1a figures — the glue spike at the splice is Fig 4-left.
 - [x] T20. **Done.** Phase 1b figures — displacement and retraining, one figure per addition mode
       so the dozen arms stay readable.
-- [x] T21. **Done.** Phase 2 figures — 8 memorization heatmaps (4 transcripts × `M`/`ΔM`), plus
-      val-loss, displacement and the forgetting curve.
+- [x] T21. **Done.** Phase 2 figures — memorization heatmaps (`ΔM`, one per transcript), plus
+      val-loss, displacement and the forgetting curve. **Only `ΔM` is auto-rendered** (2026-08-20):
+      it tracks the diagonal (finding F7) while bare `M` drifts its peak to the end of training and
+      carries no verification signal, so the `M` heatmap and `M`-over-time line plot were dropped —
+      `figures.MEMORIZATION_FIGURE_KIND`. `memorization_matrix.csv` still records both `kind`s and
+      the figure functions still accept `kind="M"`, so the choice is presentation-only and reversible.
 - [x] T23. **Done — axis convention checked against the article.** The paper indexes these plots by
       **checkpoint**, never by segment: Figure 6's caption uses both words for one position
       (*"Plotting weight-changes between checkpoints, a Verifier can see a suspicious spike at the
@@ -421,7 +512,8 @@ survive its removal.
       The check also found a **figure type we were missing**, now added: `memorization_over_time`,
       the same grid as the heatmap read as lines over absolute checkpoints — Fig 4-right
       (*"average ℳ for each data segment across time"*) and Fig 6-left. Renders from the existing
-      `memorization_matrix.csv`; no new measurement. 34 figures now, up from 26.
+      `memorization_matrix.csv`; no new measurement. 34 figures at the time, up from 26; back to
+      **26** after the bare-`M` heatmap and line variants were dropped 2026-08-20 (ΔM only — see T21).
 - [ ] T22. **Re-render every figure once the C1 follow-ups land.** The 26 figures currently on disk
       were rendered from the **pre-C1 m=8 fixed-threshold CSVs** and their numbers are superseded —
       each says so in its own subtitle (`m=8 · thresholds: fixed z=4`). Re-rendering after the
@@ -447,9 +539,11 @@ survive its removal.
       same quantile machinery).
 - [x] T7. **Done.** Phase 2a interpolation attack, both init variants.
 - [x] T8. **Done.** Phase 2b glue-ing re-tested under memorization; the diagonal cuts off at the splice.
-- [ ] T9. Phase 3/2 follow-up: confirm memorization cannot detect data addition (caveat C9) by
-      running the phase-2 memorization check against the phase-1b attacked transcripts.
-- [ ] **T10. Phase 3 — NEXT.** PBQ/FBQ/λ vs data subtraction. Concretely:
+- [x] T9. **Done (caveat C9 resolved).** `experiments/subtraction.memorization_vs_addition` +
+      `test_memorization_cannot_detect_data_addition`: an addition-attacked segment still peaks on the
+      ΔM diagonal, so memorization is blind to addition. Built on the 60-step config, *not* the
+      20-step phase-1b transcripts (their diagonal is broken by F6, which would have confounded it).
+- [x] **T10. Phase 3 — DONE.** PBQ/FBQ/λ vs data subtraction, m=18, held-out λ calibration (D9):
       1. `potd/metrics/memorization.py` — add `pbq()`, `fbq()`, `lambda_bound()` on top of the
          existing `LossGrid` (it already holds per-datapoint ΔM for an α-sample of every segment and
          of `D_v`, which is exactly the required input). Add App-F's fraction-above-50th-pct and

@@ -223,16 +223,23 @@ class GPT(nn.Module):
             )
         return torch.optim.AdamW(optim_groups, lr=learning_rate, betas=betas, **extra_args)
 
+    def flops_per_token(self) -> int:
+        """Training (forward+backward) FLOPs per token, per PaLM Appendix B: 6*N + 12*L*H*Q*T.
+
+        A forward-only (inference) pass is exactly 1/3 of this under the same formula, which is the
+        ratio the Verifier's compute accounting (potd/cost.py, Appendix A.1) uses.
+        """
+        N = self.get_num_params()
+        cfg = self.config
+        L, H, Q, T = cfg.n_layer, cfg.n_head, cfg.n_embd // cfg.n_head, cfg.block_size
+        return 6 * N + 12 * L * H * Q * T
+
     def estimate_mfu(self, fwdbwd_per_iter, dt):
         """Model flops utilization, as a fraction of A100 bfloat16 peak FLOPS.
 
         FLOP count per PaLM Appendix B: https://arxiv.org/abs/2204.02311
         """
-        N = self.get_num_params()
-        cfg = self.config
-        L, H, Q, T = cfg.n_layer, cfg.n_head, cfg.n_embd // cfg.n_head, cfg.block_size
-        flops_per_token = 6 * N + 12 * L * H * Q * T
-        flops_per_iter = flops_per_token * T * fwdbwd_per_iter
+        flops_per_iter = self.flops_per_token() * self.config.block_size * fwdbwd_per_iter
         return (flops_per_iter / dt) / 312e12
 
 
@@ -283,6 +290,10 @@ class NanoGPTAdapter:
         # Through `_core()`: DDP forwards no attribute access, so reaching for this on the
         # wrapper raises AttributeError mid-training-loop (trainer.py:320) on a multi-GPU run.
         return self._core().estimate_mfu(fwdbwd_per_iter, dt)
+
+    def flops_per_token(self) -> int:
+        """Training (fwd+bwd) FLOPs per token -- the unit potd/cost.py weighs verifier vs prover in."""
+        return self._core().flops_per_token()
 
     # -- G_r --------------------------------------------------------------------------
     @torch.no_grad()

@@ -75,8 +75,7 @@ whether a phase fits on disk.
 
 **Now.** The paper gives no numeric threshold for the §4.1 outlier checks, so the thresholds are
 calibrated per run from an honest reference: `max|z| × THRESHOLD_MARGIN`, floored at `Z_FLOOR`,
-over a `window` of ±4 segments. Two things about that are unsettled and neither can be settled on a
-laptop:
+over a `window` of ±4 segments. Four things about that need refinement at scale:
 
 1. **Which run is the reference.** Phase 2 calibrates on run B, which is also the glue source and
    the interpolation target — measured harmless at test tier (`docs/PROGRESS.md` §4.1) but harmless
@@ -88,9 +87,14 @@ laptop:
    statistic — so at test scale the seed dominates the 1.5× margin rather than the other way round.
    Whether m = 18 and a real corpus damp that is the measurement; if they do not, the rule wants
    replacing with something less brittle than a max, which is a method decision to take with the
-   numbers in hand. The related laptop-sized question (C1 follow-up 2 in `docs/PROGRESS.md` §4.0,
-   which holds a red phase-1b claim test) is settled at test scale and is **not** deferred here;
-   G7 only fixes what the scaled runs use.
+   numbers in hand.
+3. **Boundary false positives in `val_loss_continuity`** (C1 follow-up 1, `docs/PROGRESS.md` §4.0).
+   At test scale the ±4 window is one-sided at series edges and causes FPs on segments 17–18. At
+   reduced/paper scale m = 18, revisit whether this pattern persists and whether special boundary
+   handling is needed.
+4. **Stability of the 1.5× margin** (C1 follow-up 2, same section). At test scale displacement
+   recall falls from 0.44 → 0.22 when thresholds swing 2.2× across seeds. Whether m = 18 and real
+   corpus restore margin headroom is the measurement.
 
 **The run.** One reduced-tier pass, *before* the paper-exact run: several honest runs at reduced
 scale differing only in `s_rand`, calibrated each way, so the threshold spread and the
@@ -108,6 +112,53 @@ reduced-tier pass decides what form the frozen parameters take.
 
 **Verify.** `summary.json` records the frozen values and the run they came from, and the
 paper-tier run reports the same thresholds as the reduced-tier calibration pass.
+
+## G8. The 20-seed λ sweep and the frozen λ threshold (phase 3, task T10 / deviation D9)
+
+**Now.** The data-subtraction bound λ is measured at test tier with a **single draw seed** per
+(segment, mode, κ) arm and α = 1.0 on the tiny Shakespeare corpus. App G.3 specifies **20 random
+seeds** and **α = 0.01** — neither is affordable or meaningful at test scale, so the test-tier run
+shows only the qualitative Figure-7 direction (λ ≈ 0 at κ = 0, rising with κ). The λ *detection*
+threshold (deviation D9: `max honest λ × THRESHOLD_MARGIN`, floored at `LAMBDA_FLOOR`) is calibrated
+per run on run B's full loss grid, so — exactly like the z-thresholds in G7 — it depends on which
+honest run drew it, and the honest λ has real per-segment spread (segment 1, trained from cold `W₀`,
+sits around 0.13 while mid-training segments sit at 0).
+
+**The run.** At reduced tier with α = 0.01 and the real corpus, sweep κ ∈ {0, 5, 50, 95}% across the
+**20 seeds** App G.3 uses, and calibrate λ the same way the z-thresholds are calibrated in G7 (same
+reduced-tier honest runs, differing only in `s_rand`). This gives λ error bars — the Figure-7
+whiskers — and the honest-λ distribution the threshold must clear.
+
+**Settles.** (1) Whether the test-tier λ values (e.g. resample_retained 0.00 → 0.63 → 1.00 across κ)
+hold at α = 0.01 and real scale, or are α = 1.0 artifacts. (2) The frozen λ threshold and
+`LAMBDA_FLOOR` for the paper run, so detection does not depend on the calibration draw. (3) Whether
+`fewer_steps`'s non-monotonicity at κ = 95% (finding F11) survives at 1000-step segments, where 5% of
+a segment is still hundreds of steps — far above the momentum horizon — so it very likely does not,
+making F11 a small-scale artifact to note rather than a paper claim.
+
+**Verify.** `results/<tier>/phase3-subtraction/lambda.csv` carries a `seed` column with 20 values
+per arm, the `lambda_vs_kappa` figure shows whiskers, and `summary.json` records the frozen
+λ threshold and the run it came from.
+
+---
+
+## G9. Caveats parked at test tier (resolved-for-now)
+
+The §5 caveats that are settled at test tier but whose *residual* is either a full-scale
+measurement or a later phase. Each is marked "resolved for now" in `docs/PROGRESS.md` §5; this is
+where the outstanding scale-work (if any) lives.
+
+| caveat | disposition at test tier | residual (where it lives) |
+|---|---|---|
+| **C3** | ε is degenerate under strict determinism (honest error 0 ⇒ ε = floor) | the real calibrated ε is **G2** (realistic mode, GPU). |
+| **C4** | `retrain_forward=False` matches the paper's single-segment attack; excluded segments are scored neither way, both branches implemented | none — faithful to the paper. |
+| **C5** | retraining recall is over *examined* segments by design (App-A step 6 on chosen segments); `tampered_coverage` always reported | none — inherent to the expensive check. |
+| **C6** | test pools are offline stand-ins | real OWT / Pile pools are **G3** (config-only swap). |
+| **C7** | 3 `larger_batches` arms inexpressible at test scale, reported-as-skipped | all four combos exercised at paper granularity in the paper-exact run **G5**. |
+| **C10** | `memorization_diagonal`'s margin<0 criterion is faithful and calibration-free (binary per segment) | whether to tune the untuned magnitude threshold is a scale question — fold into **G7**. |
+| **C11** | shared-init interpolation slips a lone checkpoint (scale-fragile in *which*), but the union verdict rejects the arm anyway | detecting the slipped checkpoint itself is **phase 4** (data-order test) or retraining — not a full-scale run. |
+
+C12 is already **G7**; C9 was resolved in phase 3 (T9); C1/C2/C8 are resolved in §5.
 
 ---
 

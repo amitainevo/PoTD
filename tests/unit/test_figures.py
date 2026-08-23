@@ -246,6 +246,55 @@ def test_subtitle_is_empty_without_a_summary():
     assert fig_mod.subtitle(None) == ""
 
 
+# -- phase 3: subtraction figures --------------------------------------------------------
+
+def test_lambda_vs_kappa_one_line_per_mode_and_p_plus_reference():
+    rows = []
+    for mode in ("resample_retained", "fewer_steps"):
+        for p in (0.1, 0.2):
+            for kappa, lam in [(0.0, 0.0), (0.5, 0.5), (0.95, 0.9)]:
+                rows.append({"config": f"seg2-{mode}", "mode": mode, "p": p, "kappa": kappa,
+                             "segment": 2, "attacked": True, "lambda": lam})
+    ax = fig_mod.lambda_vs_kappa_figure(rows, segment=2).axes[0]
+    labels = [l.get_label() for l in ax.get_lines()]
+    assert sum(1 for x in labels if x.startswith(("resample_retained", "fewer_steps"))) == 4
+    assert sum(1 for x in labels if "lambda" in x or "=" in x and "p=" not in x) >= 1  # λ=κ line
+    curve = next(l for l in ax.get_lines() if l.get_label() == "resample_retained, p=0.1")
+    assert list(curve.get_xdata()) == [0.0, 0.5, 0.95]
+    with pytest.raises(ValueError, match="no lambda rows for attacked segment"):
+        fig_mod.lambda_vs_kappa_figure(rows, segment=99)
+
+
+def test_quantile_fraction_heatmap_shape_and_bounds():
+    rows = []
+    for seg in (1, 2, 3):
+        row = {"transcript": "A", "segment": seg, "kind": "frac_below_p10"}
+        for w in range(4):
+            row[f"W{w}"] = 0.1 * seg
+        rows.append(row)
+    ax = fig_mod.quantile_fraction_figure(rows, transcript="A", kind="frac_below_p10").axes[0]
+    img = ax.images[0]
+    assert img.get_array().shape == (3, 4)
+    assert img.get_clim() == (0.0, 1.0)
+    with pytest.raises(ValueError, match="no frac_below_p10 rows"):
+        fig_mod.quantile_fraction_figure(rows, transcript="B", kind="frac_below_p10")
+
+
+def test_delta_m_histogram_overlays_three_populations():
+    rows = []
+    for pop, vals in [("retained", [0.5, 0.6, 0.7]), ("dropped", [0.0, 0.01, -0.01]),
+                      ("val", [0.0, 0.05, -0.05])]:
+        for v in vals:
+            rows.append({"config": "seg2-kappa50-resample_retained", "population": pop, "value": v})
+    ax = fig_mod.delta_m_histogram_figure(rows, config="seg2-kappa50-resample_retained").axes[0]
+    legend = [t.get_text() for t in ax.get_legend().get_texts()]
+    assert any("retained" in x for x in legend)
+    assert any("dropped" in x for x in legend)
+    assert any("val" in x for x in legend)
+    with pytest.raises(ValueError, match="no delta-distribution rows"):
+        fig_mod.delta_m_histogram_figure(rows, config="absent")
+
+
 # -- discovery ---------------------------------------------------------------------------
 
 def test_render_directory_reports_what_it_could_not_draw(tmp_path):
@@ -255,8 +304,9 @@ def test_render_directory_reports_what_it_could_not_draw(tmp_path):
 
     assert {p.name for p in written} == {"displacement.png", "displacement_per_lr.png"}
     assert all(p.parent.name == "figures" for p in written)
-    assert {s.split(":")[0] for s in skipped} == {"val_loss", "memorization_matrix",
-                                                  "memorization_over_time", "retraining", "decay"}
+    assert {s.split(":")[0] for s in skipped} == {
+        "val_loss", "memorization_matrix", "memorization_over_time", "retraining", "decay",
+        "lambda_vs_kappa", "frac_above_p50", "frac_below_p10", "delta_m_histogram"}
 
 
 def test_render_directory_honours_only(tmp_path):
@@ -285,6 +335,27 @@ def test_render_directory_splits_phase_1b_by_addition_mode(tmp_path):
         "displacement-extra_steps", "displacement-larger_batches",
         "displacement_per_lr-extra_steps", "displacement_per_lr-larger_batches",
     }
+
+
+def test_render_directory_only_emits_delta_m_memorization_figures(tmp_path):
+    """ΔM tracks the diagonal (F7); the bare-M heatmap/line adds no signal, so it is not drawn.
+
+    The CSV carries both kinds -- render_directory picks ΔM and leaves M unrendered.
+    """
+    matrix, diag = [], []
+    for kind in ("M", "delta_M"):
+        m, d = _matrix_rows("A", m=4, kind=kind)
+        matrix += m
+        diag += d
+    report.write_rows(tmp_path / "memorization_matrix.csv", matrix)
+    report.write_rows(tmp_path / "diagonal.csv", diag)
+
+    written, _ = fig_mod.render_directory(
+        tmp_path, only=["memorization_matrix", "memorization_over_time"])
+    names = {p.name for p in written}
+    assert names == {"memorization_matrix-A-delta_M.png",
+                     "memorization_over_time-A-delta_M.png"}
+    assert not any(n.endswith("-M.png") for n in names)
 
 
 def test_render_tier_skips_directories_with_no_plottable_tables(tmp_path):

@@ -263,6 +263,42 @@ def memorization_check(
 
 
 # ---------------------------------------------------------------------------------------
+# 4c: the lambda subtraction bound (Section 4.2, phase 3)
+# ---------------------------------------------------------------------------------------
+
+def subtraction_bound_check(
+    grid, *, p: float = constants.SUBTRACTION_P,
+    lambda_threshold: float | dict[str, float] = constants.LAMBDA_THRESHOLD,
+) -> list[CheckResult]:
+    """Flag segments whose lambda upper bound exceeds an honest-calibrated threshold.
+
+    lambda(Pi_i, p, W_i) = FBQ(Pi_i, p, W_i) / FBQ(D_v, p, W_i) is an estimated upper bound on the
+    fraction of segment i secretly dropped (Section 4.2, Figure 7). It is ~0 for an honestly trained
+    segment and rises with the subtraction rate, so a segment whose lambda clears the honest spread
+    is evidence of data subtraction. The threshold is calibrated on a held-out honest run exactly
+    like the z-thresholds -- `calibrate_thresholds` groups by check name -- but with a lambda-scaled
+    floor (constants.LAMBDA_FLOOR, not Z_FLOOR); `lambda_threshold` is therefore usually a per-check
+    dict, and the scalar constant is only the uncalibrated fallback. Reads only the grid, never
+    `transcript.provenance`.
+    """
+    from .metrics import memorization as mem
+
+    limit = resolve_threshold(lambda_threshold, "subtraction_bound", constants.LAMBDA_THRESHOLD)
+    out: list[CheckResult] = []
+    for row in mem.lambda_bound(grid, p):
+        lam = row["lambda"]
+        out.append(CheckResult(
+            name="subtraction_bound",
+            segment=row["segment"],
+            flagged=bool(np.isfinite(lam) and lam > limit),
+            statistic=float(lam),
+            threshold=float(limit),
+            detail={"p": row["p"], "fbq_segment": row["fbq_segment"], "fbq_val": row["fbq_val"]},
+        ))
+    return out
+
+
+# ---------------------------------------------------------------------------------------
 # 4e: weight-space displacement
 # ---------------------------------------------------------------------------------------
 

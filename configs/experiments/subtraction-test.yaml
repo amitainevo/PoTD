@@ -1,0 +1,46 @@
+# Phase 3 (data subtraction, lambda bound) at test scale.
+#
+# Memorization-based, like phase 2, so a segment must be long compared with Adam's momentum
+# horizon 1/(1-beta1) ~ 10 steps or the dM diagonal collapses (finding F6): steps_per_segment is
+# 60, giving horizon/segment ~ 0.17, in the reliable regime (measured honest hit rate 1.000).
+#
+# m = 18 (matching the phase-1b addition config), so paper_positions(18) is literally the paper's
+# {1, 10, 18} and the subtraction sweep runs at the first, middle and last segment.
+#
+# Divisibility: with micro_batch 4 x accum 1 = 4 datapoints/step and 60 steps, a segment holds
+# k = 240 datapoints. The subtraction rates {0, 5, 50, 95}% drop {0, 12, 120, 228} points, leaving
+# {240, 228, 120, 12} retained -- all multiples of 4, so `fewer_steps` divides into whole steps
+# {60, 57, 30, 3}; `resample_retained` tiles back up to 240 and always takes 60 steps.
+#
+# Data budget: training uses m*k = 18*240 = 4,320 datapoints and n_val = 240 (= k), a total of
+# 4,560 of the corpus's 4,718 (block_size 64). It fits, but with little slack -- phase 2 used m = 8
+# to stay comfortable. If the corpus ever shrinks below 4,560, drop n_val, not steps_per_segment.
+extends: ../tiers/test.yaml
+
+run_id: A
+notes: "phase 3: data-subtraction attack vs the Section 4.2 lambda bound, test scale"
+
+data:
+  name: shakespeare
+  tokens_file: train.bin
+  # Undisclosed pools -- NOT used by the subtraction attack (which stays inside declared D). They
+  # exist only for the T9 / caveat-C9 control: an *addition* attack, built on this diagonal-capable
+  # (60-step) config, that the memorization test must fail to detect.
+  pools:
+    same_dist: data/shakespeare/val.bin
+    other_dist: data/pools/code.bin
+
+train:
+  micro_batch_size: 4
+  grad_accum_steps: 1        # 4 datapoints/step
+  steps_per_segment: 60      # k = 240 datapoints per segment
+  # warmup = exactly one segment (not the 11.1% Appendix-E fraction, which is 2 segments at m=18).
+  # A 2-segment warmup ramps the LR through segments 1-2, starving their memorization diagonal;
+  # a 1-segment warmup restores the honest diagonal (matches the finalized m=18 memorization tier).
+  warmup_steps: 60
+  log_every: 0
+
+protocol:
+  num_segments: 18           # attacked positions are 1, 10, 18 -- the paper's, exactly
+  n_val: 240                 # n_v = k
+  alpha: 1.0                 # tiny corpus: measure every sampled point

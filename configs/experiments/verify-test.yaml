@@ -1,0 +1,31 @@
+# Phase 5 (Appendix A) at test scale -- the combined verification protocol on its own transcripts.
+#
+# Self-contained: the verify experiment trains its OWN honest run A and held-out run B (differing
+# only in s_rand) and builds its OWN glue attack, then runs the full seven-step Verifier on each. It
+# does not read or re-run any phase-1/2/3 output.
+#
+# steps_per_segment = 60 (not the phase-1 3-30) because the Verifier runs the memorization diagonal
+# (step 4a), which needs a segment long relative to Adam's momentum horizon ~10 steps; 60 gives an
+# honest diagonal hit rate of 1.000 at this scale (see configs/experiments/memorization-test.yaml and
+# finding F6). warmup = 60 = 1 segment, the same seg-1 diagonal fix phase 2 uses at m=18.
+extends: ../tiers/test.yaml
+
+run_id: A
+notes: "phase 5: Appendix A combined protocol + compute accounting, test scale, m=18"
+
+train:
+  micro_batch_size: 4
+  grad_accum_steps: 1        # 4 datapoints/step
+  steps_per_segment: 60      # k = 240 datapoints/segment; long vs the momentum horizon (F6)
+  warmup_steps: 60           # = 1 segment (m=18); the seg-1 diagonal fix from phase 2
+  log_every: 0
+
+protocol:
+  num_segments: 18           # m = 18. 18 x 240 + 240 val = 4560 datapoints (corpus ~4718)
+  n_val: 240                 # n_v = k
+  alpha: 1.0                 # tiny corpus: the Verifier measures every sampled point, so the measured
+                             # cost % is far above the paper's 1.3% (which assumes alpha = 0.01)
+  beta: 2                    # +-beta memorization window the Verifier computes itself (step 4a)
+  sigma: 2                   # extra random segments added to Q (step 5)
+  p_quantiles: [0.1, 0.2]    # the lambda-bound quantiles (step 4c)
+  # epsilon unset -> calibrated from honest re-executions

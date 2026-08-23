@@ -13,7 +13,8 @@ Package layout mirrors the paper:
     metrics/weights.py    Section 4.1   ||W_i - W_{i-1}|| and Eq. 1 reproducibility
     metrics/memorization  Section 4.2   M, Delta-M, PBQ/FBQ/lambda, App. B ordering test
     attacks/              Section 6     glue-ing, interpolation, addition, subtraction
-    verify.py             Appendix A    the combined verification protocol (phase 5, not built)
+    verify.py             Appendix A    the combined verification protocol (phase 5)
+    cost.py               Appendix A.1  the Verifier's compute, measured as a % of training
 """
 
 from __future__ import annotations

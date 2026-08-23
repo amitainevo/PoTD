@@ -45,7 +45,15 @@ from . import constants, paths  # noqa: E402
 from . import report  # noqa: E402
 
 FIGURE_KINDS = ("displacement", "val_loss", "memorization_matrix", "memorization_over_time",
-                "retraining", "decay")
+                "retraining", "decay",
+                "lambda_vs_kappa", "frac_above_p50", "frac_below_p10", "delta_m_histogram")
+
+# The memorization figures come in an `M` and a `ΔM` flavour, but only ΔM is auto-rendered:
+# ΔM is the statistic that tracks the diagonal (finding F7) while `M` keeps growing to the end
+# of training, so the bare-M heatmap and line plot carry no verification signal the ΔM one lacks.
+# `memorization_matrix_figure` / `memorization_over_time_figure` still accept kind="M" for a
+# deliberate one-off; `render_directory` just does not produce it.
+MEMORIZATION_FIGURE_KIND = "delta_M"
 
 # The honest baseline is drawn heavier and darker than the attacks so it reads as the reference
 # line the attacked series are being compared against, exactly as in the paper's figures.
@@ -514,6 +522,135 @@ def decay_figure(rows: Sequence[dict], *, transcript: str | None = None,
 
 
 # ---------------------------------------------------------------------------------------
+# 7. the data-subtraction lambda bound -- Figure 7 (phase 3)
+# ---------------------------------------------------------------------------------------
+
+def lambda_vs_kappa_figure(rows: Sequence[dict], *, segment: int,
+                           summary: dict | None = None, title: str | None = None) -> Figure:
+    """lambda against the subtraction rate kappa at one attacked segment, one line per (mode, p).
+
+    The paper's Figure 7: lambda is a tight bound (near 0, near the dashed lambda=kappa line) for the
+    honest kappa=0 point and rises -- providing no bound -- as kappa grows.
+    """
+    arms = [r for r in rows if r.get("attacked") and int(r["segment"]) == segment]
+    if not arms:
+        raise ValueError(f"no lambda rows for attacked segment {segment}")
+    fig, ax = plt.subplots(figsize=(7, 4.4), dpi=DPI)
+
+    pairs: list[tuple[str, float]] = []
+    for r in arms:
+        pair = (str(r["mode"]), float(r["p"]))
+        if pair not in pairs:
+            pairs.append(pair)
+    for i, (mode, p) in enumerate(sorted(pairs)):
+        pts = sorted(((float(r["kappa"]), _numeric(r.get("lambda")))
+                      for r in arms if str(r["mode"]) == mode and float(r["p"]) == p),
+                     key=lambda t: t[0])
+        if not pts:
+            continue
+        xs, ys = zip(*pts)
+        ax.plot(xs, ys, marker="o", markersize=4, label=f"{mode}, p={p:g}",
+                color=ATTACK_COLORS[i % len(ATTACK_COLORS)], linewidth=1.6, zorder=2)
+
+    hi = max(float(r["kappa"]) for r in arms)
+    ax.plot([0.0, hi], [0.0, hi], linestyle="--", color="#8d99ae", linewidth=1.0, zorder=1,
+            label=r"$\lambda=\kappa$ (tight bound)")
+    ax.set_xlabel(r"subtraction rate $\kappa$")
+    ax.set_ylabel(r"$\lambda$  (upper-bound estimate on $\kappa$)")
+    ax.legend(fontsize=8, frameon=False)
+    return _finish(fig, ax, title or f"data-subtraction bound — segment {segment}", summary)
+
+
+# ---------------------------------------------------------------------------------------
+# 8. the App F.2/F.3 quantile-fraction heatmaps (phase 3)
+# ---------------------------------------------------------------------------------------
+
+_FRAC_TITLE = {"frac_above_p50": "fraction above the median (App F.2)",
+               "frac_below_p10": "fraction below the 10th percentile (App F.3)"}
+_FRAC_LABEL = {"frac_above_p50": r"frac. of $\Pi_i$ with $\Delta M$ > $D_v$ median",
+               "frac_below_p10": r"frac. of $\Pi_i$ with $\Delta M$ < $D_v$ 10th pct"}
+
+
+def quantile_fraction_figure(matrix_rows: Sequence[dict], *, transcript: str, kind: str,
+                             summary: dict | None = None, title: str | None = None) -> Figure:
+    """App F.2 (kind='frac_above_p50') / F.3 (kind='frac_below_p10'): the fraction of each segment's
+    dM above/below a D_v quantile, over segments x checkpoints. The bright/dark diagonal is the
+    signal -- F.2 "highlights the diagonal", F.3 "shows the uniqueness of the matching segment"."""
+    key = series_key(matrix_rows) if matrix_rows else "transcript"
+    mine = [r for r in matrix_rows
+            if str(r[key]) == transcript and str(r.get("kind", kind)) == kind]
+    if not mine:
+        raise ValueError(f"no {kind} rows for transcript {transcript!r}")
+
+    ckpt_cols = [c for c in mine[0] if isinstance(c, str) and c.startswith("W") and c[1:].isdigit()]
+    ckpt_cols.sort(key=lambda c: int(c[1:]))
+    segments = sorted(int(r["segment"]) for r in mine)
+    by_segment = {int(r["segment"]): r for r in mine}
+    grid = np.array([[_numeric(by_segment[s].get(c)) for c in ckpt_cols] for s in segments])
+
+    height = max(3.0, 0.32 * len(segments) + 1.6)
+    width = max(5.0, 0.38 * len(ckpt_cols) + 2.6)
+    fig, ax = plt.subplots(figsize=(width, height), dpi=DPI)
+    masked = np.ma.masked_invalid(grid)
+    cmap = plt.get_cmap("magma").with_extremes(bad="#eeeeee")
+    im = ax.imshow(masked, aspect="auto", cmap=cmap, interpolation="nearest", vmin=0.0, vmax=1.0)
+    fig.colorbar(im, ax=ax, label=_FRAC_LABEL.get(kind, kind), shrink=0.85)
+
+    ax.set_xticks(range(len(ckpt_cols)), [c[1:] for c in ckpt_cols], fontsize=7)
+    ax.set_yticks(range(len(segments)), [str(s) for s in segments], fontsize=7)
+    ax.set_xlabel("weight checkpoint $W_j$", labelpad=6)
+    ax.set_ylabel(r"data segment $\Pi_i$")
+    ax.grid(False)
+
+    fig.suptitle(title or f"{_FRAC_TITLE.get(kind, kind)} — {transcript}", fontsize=11)
+    sub = subtitle(summary)
+    if sub:
+        ax.set_title(sub, fontsize=7.5, color="#555555", loc="left", pad=4)
+    fig.tight_layout()
+    return fig
+
+
+# ---------------------------------------------------------------------------------------
+# 9. the App F.4 dM histogram -- retained / dropped / D_v (phase 3)
+# ---------------------------------------------------------------------------------------
+
+_POP_COLOR = {"retained": ATTACK_COLORS[4], "dropped": ATTACK_COLORS[0],
+              "segment": HONEST_STYLE["color"], "val": "#8d99ae"}
+_POP_ORDER = ("retained", "dropped", "segment", "val")
+
+
+def delta_m_histogram_figure(rows: Sequence[dict], *, config: str,
+                             summary: dict | None = None, title: str | None = None) -> Figure:
+    """App F.4: overlaid dM distributions at W_i. Under a subtraction attack the claimed segment
+    splits into a memorized `retained` mode and a `dropped` mode sitting at the `val` (D_v) level --
+    the bimodality lambda measures. An honest transcript shows one `segment` mode above `val`."""
+    key = "config" if (rows and "config" in rows[0]) else series_key(rows)
+    mine = [r for r in rows if str(r[key]) == config]
+    if not mine:
+        raise ValueError(f"no delta-distribution rows for {config!r}")
+
+    pops: dict[str, list[float]] = {}
+    for r in mine:
+        v = _numeric(r.get("value"))
+        if np.isfinite(v):
+            pops.setdefault(str(r["population"]), []).append(v)
+
+    fig, ax = plt.subplots(figsize=(7, 4.4), dpi=DPI)
+    all_vals = [v for vs in pops.values() for v in vs]
+    bins = np.linspace(min(all_vals), max(all_vals), 30) if all_vals else 30
+    for population in [p for p in _POP_ORDER if p in pops]:
+        vals = pops[population]
+        ax.hist(vals, bins=bins, density=True, histtype="stepfilled", alpha=0.45,
+                color=_POP_COLOR.get(population, "#606c38"),
+                label=f"{population} (n={len(vals)})", zorder=2)
+    ax.axvline(0.0, color="#22333b", linewidth=0.8, zorder=1)
+    ax.set_xlabel(r"$\Delta M(d, W_i)$")
+    ax.set_ylabel("density")
+    ax.legend(fontsize=8, frameon=False)
+    return _finish(fig, ax, title or f"memorization split — {config}", summary)
+
+
+# ---------------------------------------------------------------------------------------
 # discovery: render whatever a results directory can support
 # ---------------------------------------------------------------------------------------
 
@@ -637,11 +774,13 @@ def render_directory(results_dir: str | Path, *, only: Iterable[str] | None = No
                            "(expected for phases that do not measure memorization)")
         else:
             key = series_key(rows)
-            pairs = sorted({(str(r[key]), str(r.get("kind", "delta_M"))) for r in rows})
-            for transcript, kind in pairs:
-                _save(memorization_matrix_figure(rows, diag, transcript=transcript, kind=kind,
-                                                 summary=summary),
-                      f"memorization_matrix-{transcript}-{kind}")
+            transcripts = sorted({str(r[key]) for r in rows
+                                  if str(r.get("kind", MEMORIZATION_FIGURE_KIND))
+                                  == MEMORIZATION_FIGURE_KIND})
+            for transcript in transcripts:
+                _save(memorization_matrix_figure(rows, diag, transcript=transcript,
+                                                 kind=MEMORIZATION_FIGURE_KIND, summary=summary),
+                      f"memorization_matrix-{transcript}-{MEMORIZATION_FIGURE_KIND}")
 
     if "memorization_over_time" in wanted:
         rows = _rows("memorization_matrix")
@@ -649,10 +788,13 @@ def render_directory(results_dir: str | Path, *, only: Iterable[str] | None = No
             skipped.append("memorization_over_time: no memorization_matrix.csv")
         else:
             key = series_key(rows)
-            for transcript, kind in sorted({(str(r[key]), str(r.get("kind", "M"))) for r in rows}):
-                _save(memorization_over_time_figure(rows, transcript=transcript, kind=kind,
-                                                    summary=summary),
-                      f"memorization_over_time-{transcript}-{kind}")
+            transcripts = sorted({str(r[key]) for r in rows
+                                  if str(r.get("kind", MEMORIZATION_FIGURE_KIND))
+                                  == MEMORIZATION_FIGURE_KIND})
+            for transcript in transcripts:
+                _save(memorization_over_time_figure(rows, transcript=transcript,
+                                                    kind=MEMORIZATION_FIGURE_KIND, summary=summary),
+                      f"memorization_over_time-{transcript}-{MEMORIZATION_FIGURE_KIND}")
 
     if "retraining" in wanted:
         rows = _rows("retraining")
@@ -675,6 +817,42 @@ def render_directory(results_dir: str | Path, *, only: Iterable[str] | None = No
                 _save(decay_figure(rows, transcript=transcript, summary=summary),
                       f"decay-{transcript}")
 
+    if "lambda_vs_kappa" in wanted:
+        rows = _rows("lambda")
+        if rows is None:
+            skipped.append("lambda_vs_kappa: no lambda.csv (phase 3 only)")
+        else:
+            positions = sorted({int(r["segment"]) for r in rows if r.get("attacked")})
+            if not positions:
+                skipped.append("lambda_vs_kappa: lambda.csv has no attacked arms")
+            for seg in positions:
+                _save(lambda_vs_kappa_figure(rows, segment=seg, summary=summary),
+                      f"lambda_vs_kappa-seg{seg}")
+
+    for kind in ("frac_above_p50", "frac_below_p10"):
+        if kind in wanted:
+            rows = _rows(kind)
+            if rows is None:
+                skipped.append(f"{kind}: no {kind}.csv (phase 3 only)")
+            else:
+                key = series_key(rows)
+                for transcript in sorted({str(r[key]) for r in rows}):
+                    _save(quantile_fraction_figure(rows, transcript=transcript, kind=kind,
+                                                   summary=summary),
+                          f"{kind}-{transcript}")
+
+    if "delta_m_histogram" in wanted:
+        rows = _rows("delta_distribution")
+        if rows is None:
+            skipped.append("delta_m_histogram: no delta_distribution.csv (phase 3 only)")
+        else:
+            key = "config" if (rows and "config" in rows[0]) else series_key(rows)
+            honest = sorted({str(r[key]) for r in rows if str(r[key]) in HONEST_LABELS})
+            attacked_cfgs = sorted({str(r[key]) for r in rows if str(r["population"]) == "dropped"})
+            for config in honest + [c for c in attacked_cfgs if c not in honest]:
+                _save(delta_m_histogram_figure(rows, config=config, summary=summary),
+                      f"delta_m_histogram-{config}")
+
     return written, skipped
 
 
@@ -684,7 +862,9 @@ def render_tier(tier_dir: str | Path, *, only: Iterable[str] | None = None
     tier_dir = Path(tier_dir)
     written: list[Path] = []
     skipped: list[str] = []
-    known = {f"{kind}.csv" for kind in FIGURE_KINDS}
+    # Most kinds render from `<kind>.csv`; two read a differently-named table (lambda_vs_kappa <-
+    # lambda.csv, delta_m_histogram <- delta_distribution.csv), so name those explicitly.
+    known = {f"{kind}.csv" for kind in FIGURE_KINDS} | {"lambda.csv", "delta_distribution.csv"}
     for child in sorted(p for p in tier_dir.iterdir() if p.is_dir() and p.name != paths.FIGURES_DIRNAME):
         present = {f.name for f in child.glob("*.csv")}
         if not present & known:

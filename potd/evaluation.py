@@ -92,6 +92,21 @@ def ground_truth(transcript: Transcript, num_segments: int | None = None) -> Seg
                              frozenset(every - {attacked} - excluded),
                              frozenset(excluded))
 
+    if kind == "data_subtraction":
+        attacked = int(prov["segment"])
+        # kappa = 0 is the honest negative control: nothing was dropped, so re-executing the
+        # "attacked" segment reproduces it and the whole transcript reports the truth.
+        if float(prov.get("fraction", 0.0)) <= 0.0:
+            return SegmentLabels(frozenset(), frozenset(every))
+        if prov.get("retrain_forward"):
+            # The tail was retrained honestly from the tainted W_i, so only the attacked segment
+            # misreports (its claimed Pi_i is larger than what it trained on).
+            return SegmentLabels(frozenset({attacked}), frozenset(every - {attacked}))
+        excluded = {s for s in every if s > attacked}
+        return SegmentLabels(frozenset({attacked}),
+                             frozenset(every - {attacked} - excluded),
+                             frozenset(excluded))
+
     raise ValueError(f"no ground-truth rule for provenance kind {kind!r}")
 
 

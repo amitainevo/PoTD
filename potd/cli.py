@@ -163,6 +163,26 @@ def cmd_experiment(args) -> int:
         out = data_addition.run(spec, workdir, reuse=args.reuse, replicates=args.replicates,
                                 calibrate_on_holdout=calibrate,
                                 modes=modes, retrain_forward=args.retrain_forward)
+    elif args.name == "subtraction":
+        from .experiments import subtraction
+
+        modes = tuple(args.modes.split(",")) if args.modes else constants.SUBTRACTION_MODES
+        kappas = (tuple(float(x) for x in args.kappas.split(","))
+                  if args.kappas else constants.SUBTRACTION_FRACTIONS)
+        # --replicates is the hardware-noise draw count (as in every phase); the attack's draw
+        # seeds stay at 1 here -- the 20-seed lambda sweep is a full-scale task (G8).
+        out = subtraction.run(spec, workdir, reuse=args.reuse,
+                              epsilon_replicates=args.replicates,
+                              calibrate_on_holdout=calibrate,
+                              modes=modes, kappas=kappas,
+                              retrain_forward=args.retrain_forward)
+    elif args.name == "verify":
+        from .experiments import verify as verify_exp
+
+        # Self-contained Appendix A: trains its own A + held-out B, builds one glue attack, and
+        # verifies each. --replicates is the re-execution count for step 6 and epsilon calibration.
+        out = verify_exp.run(spec, workdir, reuse=args.reuse, glue_after=args.glue_after,
+                             epsilon_replicates=args.replicates, calibrate_on_holdout=calibrate)
     else:  # pragma: no cover - argparse restricts the choices
         raise ValueError(f"unknown experiment {args.name}")
 
@@ -179,6 +199,66 @@ def cmd_experiment(args) -> int:
     print(f"\nepsilon = {out['summary']['epsilon']:.3e} "
           f"(from {len(out['summary']['epsilon_calibration_errors'])} honest re-executions)")
     print(f"raw results: {d}")
+    return 0
+
+
+def cmd_verify(args) -> int:
+    """Appendix A on one transcript: recompute, flag Q, retrain, accept/reject, and cost it."""
+    from . import checks as checks_mod
+    from . import trainer as trainer_mod
+    from . import verify as verify_mod
+    from .experiments import verify as verify_exp
+    from .transcript import Transcript
+
+    t = Transcript.load(args.transcript)
+    spec = checks_mod.claimed_spec(t)  # the Verifier works only from the claimed M
+    prepared = trainer_mod.prepare(spec)
+    alpha, beta = spec.protocol.alpha, spec.protocol.beta
+    p = spec.protocol.p_quantiles[0] if spec.protocol.p_quantiles else constants.SUBTRACTION_P
+
+    thresholds: float | dict = constants.Z_THRESHOLD
+    epsilon = spec.protocol.epsilon
+    if args.holdout:
+        b = Transcript.load(args.holdout)
+        spec_b = checks_mod.claimed_spec(b)
+        prepared_b = trainer_mod.prepare(spec_b)
+        thresholds = verify_exp._calibrate_thresholds(
+            spec_b, prepared_b, b, alpha=alpha, beta=beta, p=p,
+            margin=constants.THRESHOLD_MARGIN, window=constants.OUTLIER_WINDOW,
+        )
+        cal: list[float] = []
+        for seg in sorted({1, min(spec_b.protocol.num_segments, 2)}):
+            cal.extend(checks_mod.reexecution_errors(b, seg, spec=spec_b, replicates=(0,)))
+        epsilon = checks_mod.calibrate_epsilon(cal)
+
+    rep = verify_mod.verify(t, thresholds=thresholds, epsilon=epsilon, prepared=prepared)
+
+    name = Path(args.transcript).name
+    outdir = report.result_dir(spec.tier, f"verify-{name}")
+    report.write_rows(outdir / "verify_checks.csv",
+                      [{"config": name, **r} for r in rep.check_rows()])
+    report.write_rows(outdir / "verify_verdict.csv", [rep.verdict_row(name)])
+    report.write_rows(outdir / "verify_cost.csv", rep.cost_rows(name))
+    report.write_json(outdir / paths.SUMMARY_FILE, {
+        "verdict": rep.verdict, "Q": rep.Q, "reason": rep.reason,
+        "steps_run": rep.steps_run, "steps_skipped": rep.steps_skipped,
+        "epsilon": epsilon, "thresholds_used": thresholds,
+        "cost": rep.cost.summary(), "transcript": str(t.root),
+    })
+
+    print(f"\n{t}\n  verdict: {rep.verdict.upper()}   Q = {rep.Q or 'none'}")
+    if rep.reason:
+        print("  reason: " + ", ".join(
+            f"seg {r['segment']}: {r['check']}" for r in rep.reason))
+    print(f"  steps not built (skeleton): {rep.steps_skipped or 'none'}")
+    print("\n== verifier compute (Appendix A.1) ==")
+    print(report.markdown_table(
+        rep.cost_rows(name),
+        ["config", "step", "inference_passes", "training_passes", "flops", "pct_of_training"],
+    ))
+    print(f"\n  verifier / training = {rep.cost.verifier_pct:.3f}%  "
+          f"(alpha={alpha}, |Q|={len(rep.Q)}, m={spec.protocol.num_segments}); "
+          f"raw results: {outdir}")
     return 0
 
 
@@ -287,7 +367,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--replicates", type=int, default=4,
                    help="hardware-noise draws per re-execution (the paper uses 4 seeds)")
     p.add_argument("--modes", default=None,
-                   help="addition only: comma-separated extra_steps,larger_batches")
+                   help="addition: extra_steps,larger_batches; "
+                        "subtraction: resample_retained,fewer_steps")
+    p.add_argument("--kappas", default=None,
+                   help="subtraction only: comma-separated subtraction rates, e.g. 0,0.05,0.5,0.95")
     p.add_argument("--no-holdout-calibration", action="store_true",
                    dest="no_holdout_calibration",
                    help="use the fixed z_threshold=4.0 instead of calibrating the outlier "
@@ -298,6 +381,13 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--reuse", action="store_true", help="reuse existing honest transcripts")
     p.set_defaults(func=cmd_experiment)
 
+    p = sub.add_parser("verify", help="run the Appendix A combined protocol on one transcript")
+    p.add_argument("--transcript", required=True, help="the transcript to accept or reject")
+    p.add_argument("--holdout", default=None,
+                   help="an independent honest transcript B, for out-of-sample threshold and "
+                        "epsilon calibration (else uncalibrated defaults are used)")
+    p.set_defaults(func=cmd_verify)
+
     p = sub.add_parser("figures", help="render the paper's plot types from a results directory")
     p.add_argument("--results-dir", default=None, dest="results_dir",
                    help="one phase directory, e.g. results/test/phase2-memorization")
@@ -307,7 +397,8 @@ def build_parser() -> argparse.ArgumentParser:
     # subcommand does not drag matplotlib in. figures.FIGURE_KINDS validates the value anyway.
     p.add_argument("--only", default=None,
                    help="comma-separated subset of: displacement, val_loss, "
-                        "memorization_matrix, retraining, decay")
+                        "memorization_matrix, memorization_over_time, retraining, decay, "
+                        "lambda_vs_kappa, frac_above_p50, frac_below_p10, delta_m_histogram")
     p.set_defaults(func=cmd_figures)
 
     p = sub.add_parser("check", help="verify transcript integrity hashes")

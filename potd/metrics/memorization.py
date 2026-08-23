@@ -269,3 +269,187 @@ def decay_after_peak(grid: LossGrid, kind: str = "delta_M") -> list[dict]:
             out.append({"segment": seg, "checkpoint": ckpts[c], "offset": ckpts[c] - seg,
                         "value": float(matrix[r, c])})
     return out
+
+
+# ---------------------------------------------------------------------------------------
+# Section 4.2 -- PBQ / FBQ / lambda, the data-subtraction upper bound (phase 3)
+# ---------------------------------------------------------------------------------------
+# PBQ(d, p, W_i) indicates that d's dM falls below the p-th quantile of the D_v dM
+# distribution at W_i; FBQ averages PBQ over a set of points; lambda = FBQ(Pi_i)/FBQ(D_v)
+# estimates an upper bound on the fraction of Pi_i secretly dropped (App-F.3, Figure 7). The
+# "below the p-th quantile" reading matches App-F.3 ("fraction below the 10th percentile") and
+# is the same rule the F.2/F.3 fraction plots use, so the two never diverge.
+
+def _quantile_threshold(values: np.ndarray, val_mask: np.ndarray, p: float) -> float | None:
+    """The p-th quantile of D_v's dM at one checkpoint, or None if D_v has no finite dM there."""
+    val_vals = values[val_mask]
+    val_vals = val_vals[np.isfinite(val_vals)]
+    if val_vals.size == 0:
+        return None                                       # nan column (e.g. W_0)
+    return float(np.percentile(val_vals, 100.0 * p))
+
+
+def _pbq_at(values: np.ndarray, val_mask: np.ndarray, p: float, side: str) -> tuple[np.ndarray, bool]:
+    """PBQ over every point at one checkpoint column. Returns (bool mask (P,), valid).
+
+    A point is 1 iff its dM is below (side='below', the Section-4.2 rule) or above ('above')
+    the p-th quantile of D_v's dM. Non-finite dM (before a segment boundary) is 0.
+    """
+    out = np.zeros(values.shape, dtype=bool)
+    threshold = _quantile_threshold(values, val_mask, p)
+    if threshold is None:
+        return out, False
+    finite = np.isfinite(values)
+    out[finite] = (values[finite] < threshold) if side == "below" else (values[finite] > threshold)
+    return out, True
+
+
+def pbq(grid: LossGrid, p: float, checkpoint: int, *, side: str = "below") -> np.ndarray:
+    """PBQ(d, p, W_checkpoint) for every sampled datapoint, shape (P,) bool."""
+    dM = grid.delta_memorization()
+    mask, _ = _pbq_at(dM[grid.column_index(checkpoint)], grid.mask(VAL_OWNER), p, side)
+    return mask
+
+
+def fbq(grid: LossGrid, p: float, checkpoint: int, owner: int, *, side: str = "below") -> float:
+    """FBQ = mean PBQ over the datapoints of `owner` (a segment number, or VAL_OWNER for D_v)."""
+    values = grid.delta_memorization()[grid.column_index(checkpoint)]
+    own = grid.mask(owner) & np.isfinite(values)
+    if not own.any():
+        return float("nan")
+    mask, ok = _pbq_at(values, grid.mask(VAL_OWNER), p, side)
+    return float(mask[own].mean()) if ok else float("nan")
+
+
+def lambda_bound(grid: LossGrid, p: float) -> list[dict]:
+    """lambda(Pi_i, p, W_i) = FBQ(Pi_i, p, W_i) / FBQ(D_v, p, W_i) per claimed segment i.
+
+    Evaluated at each segment's diagonal checkpoint W_i (the one that closes it). FBQ(D_v, p, .)
+    is ~p by construction and is used as the actual denominator (the paper's normalizer) rather
+    than the nominal p. Segments with no W_i in the grid are skipped. Returns one row per
+    segment: {segment, p, fbq_segment, fbq_val, lambda}.
+    """
+    ckpts = [int(c) for c in grid.checkpoints]
+    out: list[dict] = []
+    for seg in grid.segments:
+        if seg not in ckpts:
+            continue
+        fbq_seg = fbq(grid, p, seg, seg, side="below")
+        fbq_val = fbq(grid, p, seg, VAL_OWNER, side="below")
+        lam = (float(fbq_seg / fbq_val)
+               if np.isfinite(fbq_seg) and np.isfinite(fbq_val) and fbq_val > 0 else float("nan"))
+        out.append({"segment": seg, "p": float(p), "fbq_segment": float(fbq_seg),
+                    "fbq_val": float(fbq_val), "lambda": lam})
+    return out
+
+
+# ---------------------------------------------------------------------------------------
+# Appendix F.2/F.3 -- quantile-fraction plots (share the PBQ rule above)
+# ---------------------------------------------------------------------------------------
+
+def _fraction_kind(p: float, side: str) -> str:
+    """CSV tag for a (quantile, side) fraction plot, e.g. (0.5, "above") -> "frac_above_p50"."""
+    return f"frac_{side}_p{int(round(p * 100))}"
+
+
+def fraction_label(p: float, side: str) -> str:
+    """Human label for the colourbar: what fraction of Pi_i the cell counts."""
+    where = "above" if side == "above" else "below"
+    pct = f"{int(round(p * 100))}th pct"
+    ref = "median" if abs(p - 0.5) < 1e-9 else pct
+    return f"fraction of $\\Pi_i$ with $\\Delta M$ {where} the $D_v$ {ref}"
+
+
+def quantile_fraction_matrix(
+    grid: LossGrid, p: float, side: str = "above"
+) -> tuple[np.ndarray, list[int], list[int]]:
+    """Appendix F.2/F.3: per (segment, checkpoint), the fraction of Pi_i's sampled datapoints
+    whose dM lies above (F.2, p=0.5) or below (F.3, p=0.1) the p-quantile of the *D_v* dM
+    distribution at that checkpoint.
+
+    The reference is D_v's dM, which is what Section 4.2's PBQ/FBQ anchor on. Appendix F says only
+    "the dM distribution"; the whole-sample alternative is a branch left to phase 3 (task T10),
+    where the FBQ machinery decides it. See docs/PROGRESS.md.
+
+    F.2 "highlights the diagonal" (segment i is bright at W_i, where its points beat the held-out
+    median); F.3 "demonstrates the uniqueness of the matching diagonal segment" (only the matching
+    segment keeps its points out of the low tail, so its diagonal cell is dark).
+    """
+    if side not in ("above", "below"):
+        raise ValueError(f"side must be 'above' or 'below', got {side!r}")
+    dM = grid.delta_memorization()                       # (C, P); nan before a segment boundary
+    segs = grid.segments
+    val_mask = grid.mask(VAL_OWNER)
+    out = np.full((len(segs), len(grid.checkpoints)), np.nan)
+    for c in range(len(grid.checkpoints)):
+        pbq_mask, ok = _pbq_at(dM[c], val_mask, p, side)  # same PBQ rule as fbq/lambda_bound
+        if not ok:
+            continue                                      # nan column (e.g. W_0): leave blank
+        finite_c = np.isfinite(dM[c])
+        for r, seg in enumerate(segs):
+            seg_mask = grid.mask(seg) & finite_c
+            if not seg_mask.any():
+                continue
+            out[r, c] = float(pbq_mask[seg_mask].mean())
+    return out, segs, [int(c) for c in grid.checkpoints]
+
+
+def quantile_fraction_rows(grid: LossGrid, p: float, side: str = "above") -> list[dict]:
+    """The F.2/F.3 matrix flattened for CSV, mirroring `matrix_rows`: one row per segment."""
+    matrix, segs, ckpts = quantile_fraction_matrix(grid, p, side)
+    kind = _fraction_kind(p, side)
+    out: list[dict] = []
+    for r, seg in enumerate(segs):
+        row = {"segment": seg, "kind": kind}
+        for c, ck in enumerate(ckpts):
+            row[f"W{ck}"] = float(matrix[r, c])
+        out.append(row)
+    return out
+
+
+# ---------------------------------------------------------------------------------------
+# Appendix F.4 -- dM histograms (matching segment vs D_v)
+# ---------------------------------------------------------------------------------------
+
+SEGMENT_POPULATION = "segment"     # Pi_i's own points, measured at W_i (the "matching" / learned set)
+VAL_POPULATION = "val"             # D_v, measured at the same W_i (the "unseen" reference)
+RETAINED_POPULATION = "retained"   # the points a subtraction attack actually trained on
+DROPPED_POPULATION = "dropped"     # the points it claimed but secretly dropped (never learned)
+
+
+def delta_distribution_rows(grid: LossGrid, dropped_ids=None) -> list[dict]:
+    """Per-datapoint dM at each segment's diagonal checkpoint W_i -- the raw data for Appendix F.4.
+
+    For every segment i that has a checkpoint W_i in the grid, emit dM(d, W_i) for d in Pi_i and
+    for d in D_v (population `val`, measured at the *same* W_i). Long form -- one row per
+    (segment, population, datapoint) -- so the figure can pool and bin them.
+
+    Default (no `dropped_ids`): Pi_i is one population `segment`, the learned-vs-unseen comparison.
+    When `dropped_ids` is supplied (by the *experiment*, which built the subtraction attack and so
+    knows which points it dropped -- never by a check), Pi_i is split into `retained` vs `dropped`,
+    giving the paper's three-way bimodality view: retained points memorize, dropped points sit at
+    the D_v level.
+    """
+    dM = grid.delta_memorization()
+    ckpts = [int(c) for c in grid.checkpoints]
+    val_mask = grid.mask(VAL_OWNER)
+    dropped_set = None if dropped_ids is None else np.isin(grid.datapoints,
+                                                           np.asarray(list(dropped_ids)))
+    out: list[dict] = []
+    for seg in grid.segments:
+        if seg not in ckpts:
+            continue
+        col = grid.column_index(seg)
+        seg_mask = grid.mask(seg)
+        if dropped_set is None:
+            populations = [(SEGMENT_POPULATION, seg_mask)]
+        else:
+            dropped_mask = seg_mask & dropped_set
+            populations = [(RETAINED_POPULATION, seg_mask & ~dropped_set),
+                           (DROPPED_POPULATION, dropped_mask)]
+        populations.append((VAL_POPULATION, val_mask))
+        for population, mask in populations:
+            for value in dM[col, mask]:
+                if np.isfinite(value):
+                    out.append({"segment": seg, "population": population, "value": float(value)})
+    return out

@@ -1,0 +1,327 @@
+"""Appendix A -- the combined verification protocol, assembled from the phase 1-3 checks.
+
+A Verifier receives one transcript T = {D, M, W} and decides accept/reject by running the seven
+steps of Appendix A, spending -- and here *measuring* -- a small fraction of the Prover's training
+compute (Appendix A.1). This module is the Verifier: it works only from recomputed quantities, the
+loss grid, weight vectors and the *claimed* spec.
+
+  **It never reads `transcript.provenance`.** That is ground truth the evaluation harness has and a
+  Verifier does not. The mapping "which check caught which attack" therefore lives in the experiment
+  and the claim tests, never here.
+
+The seven steps (`docs/paper/06-combined-protocol.md`):
+
+  1. final weights          the checkpoint sequence terminates at W_m = W*, and hashes clean
+  2. recompute              s(D, s_rand) -> Pi = G_p(s), D_v  (via trainer.prepare)
+  3. verify init            W_0 = G_r(s)
+  4. flag suspicious Q      4a memorization, 4b data-order (skeleton), 4c lambda bound,
+                            4d val-loss continuity, 4e weight displacement
+  5. sample sigma segments  add sigma random segments to Q, to catch a thin systematic deviation
+  6. retrain Q              W_hat_i = R(W_{i-1}, Pi_i, c; M); Eq. 1 error vs epsilon
+  7. accept or reject
+
+What is and is not built:
+
+  * 4a/4c/4d/4e and steps 1/2/3/5/6/7 are wired live from existing code.
+  * 4a is computed *independently* over the +-beta window Appendix A step 4a prescribes (one small
+    per-segment grid), not the standalone memorization experiment's full (m+1)-checkpoint matrix.
+    So the compute the Verifier is charged for is only what it itself does.
+  * 4b (the Appendix-B data-order binomial test) is a phase-4 deliverable and is a **skeleton**
+    here: `data_order_check` returns a not-run sentinel, is listed in `steps_skipped`, and adds
+    nothing to Q or to the cost ledger. The protocol runs end to end without it.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+import numpy as np
+import torch
+
+from . import constants, seeds
+from . import checks as checks_mod
+from . import trainer as trainer_mod
+from . import cost as cost_mod
+from .checks import CheckResult
+from .cost import ComputeLedger
+from .metrics import memorization as mem
+from .transcript import Transcript
+
+DATA_ORDER_CHECK = "data_order"  # step 4b, skeleton
+
+
+# ---------------------------------------------------------------------------------------
+# report
+# ---------------------------------------------------------------------------------------
+
+@dataclass
+class VerifyReport:
+    """The outcome of running Appendix A on one transcript."""
+
+    verdict: str  # "accept" | "reject"
+    Q: list[int]
+    results: list[CheckResult]
+    reason: list[dict]  # [{segment, check}] that triggered rejection -- no attack names
+    cost: ComputeLedger
+    steps_run: list[str]
+    steps_skipped: list[str]
+    final_weights_ok: bool
+    init_ok: bool
+    detail: dict = field(default_factory=dict)
+
+    @property
+    def accepted(self) -> bool:
+        return self.verdict == "accept"
+
+    def check_rows(self) -> list[dict]:
+        return [r.row() for r in self.results]
+
+    def verdict_row(self, config: str) -> dict:
+        return {
+            "config": config,
+            "verdict": self.verdict,
+            "accepted": self.accepted,
+            "final_weights_ok": self.final_weights_ok,
+            "init_ok": self.init_ok,
+            "Q": ",".join(map(str, self.Q)),
+            "reason": ";".join(f"{d.get('segment')}:{d['check']}" for d in self.reason) or "",
+            "verifier_pct_of_training": self.cost.verifier_pct,
+        }
+
+    def cost_rows(self, config: str) -> list[dict]:
+        return [{"config": config, **row} for row in self.cost.step_rows()]
+
+
+# ---------------------------------------------------------------------------------------
+# small helpers for steps 1, 3, 5 and the 4b skeleton
+# ---------------------------------------------------------------------------------------
+
+def window_checkpoints(i: int, beta: int, m: int) -> list[int]:
+    """The +-beta checkpoints around segment i, clipped to [0, m] (Appendix A step 4a).
+
+    Always includes W_{i-1} and W_i (so dM at W_i is defined), and the neighbours the diagonal test
+    compares W_i against. This is the whole memorization computation the Verifier does per segment.
+    """
+    lo = max(0, i - max(1, beta))
+    hi = min(m, i + max(1, beta))
+    return list(range(lo, hi + 1))
+
+
+def _check_final_weights(transcript: Transcript, m: int) -> tuple[bool, dict]:
+    """Step 1: the witness has W_0..W_m and every recorded hash still matches."""
+    indices = sorted(r.index for r in transcript.records)
+    complete = indices == list(range(0, m + 1))
+    problems = transcript.verify_integrity()
+    return (complete and not problems), {
+        "n_checkpoints": len(indices),
+        "expected": m + 1,
+        "complete": complete,
+        "integrity_problems": problems,
+    }
+
+
+def _check_initialization(prepared, transcript: Transcript) -> tuple[bool, object, dict]:
+    """Step 3: W_0 == G_r(s). Also returns the adapter, whose flops_per_token feeds the ledger."""
+    adapter = trainer_mod.build_model(prepared.spec, prepared.seed, device="cpu")
+    w0_derived = adapter.flat_param_vector()
+    w0_claimed = transcript.weights_vector(0)
+    max_abs = float((w0_derived - w0_claimed).abs().max()) if w0_derived.numel() else 0.0
+    ok = bool(torch.allclose(w0_derived, w0_claimed, atol=1e-6, rtol=0.0))
+    return ok, adapter, {"max_abs_diff": max_abs}
+
+
+def _sample_extra_segments(m: int, Q: list[int], sigma: int, seed: bytes) -> list[int]:
+    """Step 5: sigma segments not already in Q, chosen deterministically from s.
+
+    Deterministic (a SHAKE-derived permutation, like G_p) rather than wall-clock random, so a run
+    is reproducible; the paper's requirement is only that the choice be unpredictable to the Prover,
+    which a seed it cannot influence after committing D satisfies.
+    """
+    if sigma <= 0:
+        return []
+    taken = set(Q)
+    available = [s for s in range(1, m + 1) if s not in taken]
+    if not available:
+        return []
+    perm = seeds.permutation(seeds._subseed(seed, b"verifier/sigma"), len(available))
+    return sorted(available[int(j)] for j in perm[: min(sigma, len(available))])
+
+
+def windowed_memorization_results(
+    transcript: Transcript, prepared, *, alpha: float, beta: int, p: float,
+    thresholds: float | dict[str, float], m: int, device: str,
+    ledger: ComputeLedger | None = None,
+) -> list[CheckResult]:
+    """Steps 4a + 4c over the +-beta window, one small grid per segment (the Verifier's own work).
+
+    Returns the memorization-diagonal and lambda-bound results for every segment. When a `ledger` is
+    given, the actual forward-pass count (window size x sampled points) is charged to step 4a; 4c
+    reuses the same grid and costs nothing extra. Reused by the experiment to calibrate the lambda
+    threshold on a held-out honest run.
+    """
+    results: list[CheckResult] = []
+    for seg in range(1, m + 1):
+        window = window_checkpoints(seg, beta, m)
+        grid = mem.evaluate(transcript, prepared, alpha=alpha, segments=[seg],
+                            checkpoints=window, device=device)
+        if ledger is not None:
+            ledger.add_inference(cost_mod.STEP_MEMORIZATION, int(grid.datapoints.size),
+                                 checkpoints=int(grid.checkpoints.size))
+        results.extend(checks_mod.memorization_check(grid))                          # 4a
+        results.extend(checks_mod.subtraction_bound_check(grid, p=p,                 # 4c (shares grid)
+                                                          lambda_threshold=thresholds))
+    return results
+
+
+def data_order_check(grid, prepared, *, n_t: int | None = None,
+                     alpha_level: float = 0.05, run: bool = False) -> list[CheckResult]:
+    """Step 4b -- the Appendix-B data-order test. **Skeleton (phase 4).**
+
+    When implemented (phase 4), this computes, per segment i at W_i:
+
+        z      = median_{d in D} dM(d, W_i)                       (estimated by sampling)
+        t(Pi?) = sum_{d_j ~ Pi?, j=1..n_t} 1( dM(d_j, W_i) > z )
+
+    and flags i when a one-sided binomial test (`scipy.stats.binomtest`, c = 0.5) rejects the null
+    that Pi? is unrelated to W_i. See `docs/paper/05-init-and-data-order.md`. The attacks it catches
+    (reorder, substitution) are also phase 4 and have no transcripts yet.
+
+    Until then it is inert: with `run=False` it returns a single not-run sentinel (flagged=False,
+    segment=None), so the orchestrator can list it in `steps_skipped` and Q is unaffected.
+    """
+    if not run:
+        return [CheckResult(
+            name=DATA_ORDER_CHECK, segment=None, flagged=False,
+            statistic=float("nan"), threshold=float("nan"),
+            detail={"status": "skeleton", "step": "4b",
+                    "todo": "App-B binomial data-order test, phase 4"},
+        )]
+    raise NotImplementedError("data_order_check (step 4b) is a phase-4 deliverable")
+
+
+# ---------------------------------------------------------------------------------------
+# the protocol
+# ---------------------------------------------------------------------------------------
+
+def verify(
+    transcript: Transcript,
+    *,
+    thresholds: float | dict[str, float] = constants.Z_THRESHOLD,
+    epsilon: float | None = None,
+    beta: int | None = None,
+    sigma: int | None = None,
+    alpha: float | None = None,
+    p: float | None = None,
+    replicates: tuple[int, ...] = (0,),
+    device: str | None = None,
+    run_4b: bool = False,
+    prepared=None,
+) -> VerifyReport:
+    """Run Appendix A on `transcript` and return the verdict, evidence and measured cost.
+
+    `thresholds` is the per-check outlier/lambda threshold dict (calibrated on a held-out honest run
+    by the caller); `epsilon` is Eq. 1's calibrated acceptance threshold. Both fall back to the
+    claimed `ProtocolSpec` / `constants` when not supplied, but a real run passes calibrated values.
+    """
+    spec = checks_mod.claimed_spec(transcript)
+    prepared = prepared if prepared is not None else trainer_mod.prepare(spec)
+    m = spec.protocol.num_segments
+    alpha = spec.protocol.alpha if alpha is None else alpha
+    beta = spec.protocol.beta if beta is None else beta
+    sigma = spec.protocol.sigma if sigma is None else sigma
+    device = device or spec.train.device
+    p = (spec.protocol.p_quantiles[0] if spec.protocol.p_quantiles else constants.SUBTRACTION_P) \
+        if p is None else p
+    if epsilon is None:
+        epsilon = spec.protocol.epsilon if spec.protocol.epsilon is not None else constants.EPSILON_FLOOR
+
+    steps_run: list[str] = []
+    steps_skipped: list[str] = []
+    results: list[CheckResult] = []
+    reason: list[dict] = []
+
+    # -- step 1: final weights ------------------------------------------------------------
+    final_ok, final_detail = _check_final_weights(transcript, m)
+    steps_run.append("1")
+    if not final_ok:
+        reason.append({"segment": None, "check": "final_weights"})
+
+    # -- step 2: recompute s, Pi, D_v (already in `prepared`) -----------------------------
+    steps_run.append("2")
+
+    # -- step 3: verify init, and get the model's FLOP rate for the ledger ----------------
+    init_ok, adapter, init_detail = _check_initialization(prepared, transcript)
+    steps_run.append("3")
+    if not init_ok:
+        reason.append({"segment": None, "check": "initialization"})
+
+    ledger = ComputeLedger(train_flops_per_token=int(adapter.flops_per_token()),
+                           block_size=spec.model.block_size)
+    ledger.set_prover_tokens(int(spec.summary()["total_tokens"]))
+    ledger.add_hashes(int(prepared.base_index.n))  # step 2 hashed all of D to recompute s
+
+    # -- step 4a + 4c: memorization and the lambda bound, over the +-beta window ----------
+    # One small grid per segment: Pi_i's alpha-sample and D_v's alpha-sample, at the window's
+    # checkpoints. This is the Verifier's own minimal computation, independent of any full matrix.
+    results.extend(windowed_memorization_results(
+        transcript, prepared, alpha=alpha, beta=beta, p=p, thresholds=thresholds,
+        m=m, device=device, ledger=ledger,
+    ))
+    steps_run.extend(["4a", "4c"])
+
+    # -- step 4b: data-order test (skeleton) ----------------------------------------------
+    results.extend(data_order_check(None, prepared, run=run_4b))
+    (steps_run if run_4b else steps_skipped).append("4b")
+
+    # -- step 4d + 4e: validation-loss continuity and weight displacement -----------------
+    cheap_results, cheap_raw = checks_mod.cheap_checks(
+        transcript, prepared, z_threshold=thresholds,
+        window=constants.OUTLIER_WINDOW, alpha=alpha,
+    )
+    results.extend(cheap_results)
+    steps_run.extend(["4d", "4e"])
+    traj = cheap_raw["val_loss"]
+    if traj:  # 4d evaluated the D_v alpha-sample at every checkpoint
+        ledger.add_inference(cost_mod.STEP_VAL_LOSS, int(traj[0]["n_val_points"]),
+                             checkpoints=len(traj))
+    # 4e is weight norms only -- no forward pass, nothing to charge.
+
+    # -- build Q, then step 5: add sigma random segments ----------------------------------
+    Q = checks_mod.suspicious_segments(results)
+    extra = _sample_extra_segments(m, Q, sigma, prepared.seed)
+    Q_full = sorted(set(Q) | set(extra))
+    steps_run.append("5")
+
+    # -- step 6: retrain the flagged segments, Eq. 1 vs epsilon ---------------------------
+    for seg in Q_full:
+        if not transcript.has_optim_state(seg - 1):
+            # The transcript pruned W_{i-1}'s optimizer state, so the segment cannot be
+            # re-executed. Record it rather than crashing; a Verifier would treat an
+            # unre-executable flagged segment as unresolved.
+            results.append(CheckResult(
+                name="segment_retraining", segment=seg, flagged=bool(seg in Q),
+                statistic=float("nan"), threshold=float(epsilon),
+                detail={"error": "optimizer state pruned; segment not re-executable"},
+            ))
+            continue
+        result = checks_mod.retraining_check(transcript, seg, epsilon, spec=spec,
+                                            replicates=replicates)
+        results.append(result)
+        passes = int(transcript.record(seg).metrics.get("datapoints", spec.datapoints_per_segment))
+        ledger.add_training(cost_mod.STEP_RETRAINING, passes * len(tuple(replicates)))
+    steps_run.append("6")
+
+    # -- step 7: verdict ------------------------------------------------------------------
+    for r in results:
+        if r.flagged:
+            reason.append({"segment": r.segment, "check": r.name})
+    verdict = "reject" if (not final_ok or not init_ok or any(r.flagged for r in results)) else "accept"
+
+    return VerifyReport(
+        verdict=verdict, Q=Q_full, results=results, reason=reason, cost=ledger,
+        steps_run=steps_run, steps_skipped=steps_skipped,
+        final_weights_ok=final_ok, init_ok=init_ok,
+        detail={"final_weights": final_detail, "initialization": init_detail,
+                "epsilon": epsilon, "alpha": alpha, "beta": beta, "sigma": sigma,
+                "sigma_segments": extra, "flagged_before_sigma": Q},
+    )
