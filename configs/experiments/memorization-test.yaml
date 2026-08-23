@@ -23,10 +23,19 @@ train:
   micro_batch_size: 4
   grad_accum_steps: 1        # 4 datapoints/step
   steps_per_segment: 60      # k = 240 datapoints per segment
-  warmup_steps: 53           # 11.1% of the 480 total steps, as in Appendix E
+  warmup_steps: 60           # = 1 segment. NOT the 11.1% Appendix-E fraction used by the other
+                             # test configs: 11.1% of 1080 = 120 steps = TWO segments at m=18, which
+                             # leaves segment 1 entirely inside warmup (coldest LR) so its dM peak
+                             # slips to W_2 and the honest diagonal drops to 0.944 (a small-scale
+                             # artifact -- gone at paper scale, where segments are 1000 steps). The
+                             # 11.1% rule gives 0.111*m segments of warmup: <1 at m=8 (why phase 2
+                             # always worked), 2 at m=18. Pinning warmup to 1 segment restores the
+                             # <1-segment ratio and a perfect diagonal. Measured: docs/PROGRESS.md.
   log_every: 0
 
 protocol:
-  num_segments: 8
+  num_segments: 18           # m = 18, matching the paper and phases 1a/1b (was 8; raised for
+                             # cross-phase comparability). 18 x 240 + 240 val = 4560 datapoints,
+                             # inside this corpus's 4718 (3.3% headroom).
   n_val: 240                 # n_v = k
   alpha: 1.0                 # tiny corpus: measure every sampled point

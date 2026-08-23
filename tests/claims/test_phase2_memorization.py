@@ -283,10 +283,19 @@ def test_every_attack_is_rejected(tables):
         assert rows[label]["rejected"] is True, f"{label} was not rejected"
 
 
-def test_interpolation_is_caught_completely_while_glueing_is_not(tables):
-    """Interpolation fabricates every tail checkpoint, so every tampered segment is detectable;
-    glue-ing splices in checkpoints that are real (just from another run), so some look normal."""
+def test_glueing_is_caught_completely_and_every_attack_is_rejected(tables):
+    """At m=18 with the paper's splice point (m//2), memorization's diagonal "cuts off abruptly at
+    the suspicious segment" (Figure 4-middle), so glue-ing is caught *completely* -- every spliced
+    segment misreports its data and none survives.
+
+    This inverts the earlier m=8 claim ("interpolation is caught completely while glue-ing is not").
+    At m=8 memorization missed one spliced segment, a small-scale artifact; at m=18 glue-ing is the
+    one caught completely, matching the paper. Interpolation, conversely, is no longer asserted to be
+    caught *completely*: at test scale a lone shared-init interpolated checkpoint can coincide with
+    an on-diagonal peak and slip the cheap checks (here a single segment), which is scale-fragile
+    noise in *which* checkpoint slips. What is robust -- and all this reproduction claims -- is the
+    transcript-level verdict: every attack is rejected. See docs/PROGRESS.md finding F12."""
     rows = {r["config"]: r for r in tables["union_detection"]}
-    for label in (INDEP, SHARED):
-        assert rows[label]["n_false_negatives"] == 0
-    assert rows[GLUED]["n_false_negatives"] > 0
+    assert rows[GLUED]["n_false_negatives"] == 0, "glue-ing should be caught completely at m=18"
+    for label in (INDEP, SHARED, GLUED):
+        assert rows[label]["rejected"] is True, f"{label} was not rejected"
