@@ -1,0 +1,23 @@
+# Phase 4b (Section 4.3 initialization, Appendix-A step 3) at test scale.
+#
+# The init check inspects only checkpoint 0: it recomputes W_0 = G_r(s) and compares it to the
+# claimed W_0. Detection is therefore independent of how deep or how long training ran -- there is no
+# memorization diagonal to protect (unlike phases 2/3/4a, this config needs no long segments and is
+# free of the finding-F6 momentum-horizon requirement). So this deliberately inherits the base test
+# tier unchanged: m = 4 short segments, the cheapest honest run that yields a W_0 and a plausible
+# tail. The attack keeps that honest tail and only replaces checkpoint 0 (perturbed = G_r(s) + noise,
+# or a foreign run's init), so there is no per-arm data or training budget beyond the honest run.
+#
+# The perturbation magnitudes swept (attacks/fake_init.INIT_PERTURBATION_DELTAS) bracket the
+# comparison tolerance (checks.INIT_ATOL = 1e-6), so the detection-vs-delta figure shows where the
+# exact comparison starts to bite. s_rand stays 0 (the base tier's value); the foreign-init arm uses
+# s_rand = 1, whose one-bit difference avalanches the whole seed.
+extends: ../tiers/test.yaml
+
+run_id: A
+notes: "phase 4b: initialization-spoofing attack vs the Appendix-A step-3 init check, test scale"
+
+data:
+  name: shakespeare
+  tokens_file: train.bin
+  # No undisclosed pools and no reordering: the attack changes only the claimed W_0.

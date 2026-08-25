@@ -17,11 +17,14 @@
 > 3. **`docs/PLAN.md`** — the approved plan (phases, gates, tiers, decisions). Statement of intent,
 >    not status.
 >
-> **Next up: Phase 4 — §4.3 data-order and init-spoofing attacks** (read `docs/paper/05-init-and-
-> data-order.md`; §7 task T11). Phases 0–3 are done; **Phase 5 (the App-A verify orchestrator, T12)
-> is in progress in a parallel lane** — check `whiteboard.md` before touching `potd/verify.py`,
-> `potd/cost.py` or the verify config. The 5 red phase-1b claim tests are **intentional** (the C1
-> follow-ups in §4.0, approved for test tier and deferred to G7); nothing else fails.
+> **Next up: the reduced / paper-tier GPU runs.** Every phase (0–5) is now done and validated at
+> **test tier**; what remains is the scaled runs (T13 and the full-scale G-tasks in
+> `docs/FULL-SCALE.md`) plus a few deferred cleanups — and **no GPU has been spent yet**. **Phase 4b
+> (§4.3 init-spoofing vs the App-A step-3 init check) is done** and at its ⛔ approval gate — see §4.
+> Phases 0–3 and 4a are done; **Phase 5 (the App-A verify orchestrator, T12) is done at test tier** —
+> see §4 (accept + glue-reject end to end, C19–C21 green, cost measured). The 5 red phase-1b claim
+> tests are **intentional** (the C1 follow-ups in §4.0, approved for test tier and deferred to G7);
+> nothing else fails.
 >
 > Working rules that are easy to lose: every attack/defense pairing reports **both false negatives
 > and false positives** (`potd/evaluation.py`); outlier thresholds are calibrated on a **held-out**
@@ -45,7 +48,27 @@
 > Nothing may be added to that list without asking first. A deviation makes our numbers
 > non-comparable to the paper's, which is the whole point of the exercise.
 
-Last updated: 2026-08-23 — **Phase 3 done: the §4.2 λ upper bound vs data subtraction** (T10 + T9).
+Last updated: 2026-08-25 — **Phase 4b done: the §4.3 fixed-initialization pin vs the init-spoofing
+attack** (T11, 4b). The Verifier recomputes `W_0 = G_r(s)` and rejects any claimed init that differs
+(Appendix A step 3, `checks.init_check`; App-D hardness cited); the attack keeps the honest tail and
+only fakes checkpoint 0. Honest **accepted** (0 FP); a δ-sweep is caught exactly when max|Δ| exceeds
+the float-dust tolerance `INIT_ATOL=1e-6` (crossover δ=1e-6), sub-tolerance perturbations the expected
+false negatives; a foreign run's init (dev 0.144) **rejected** wholesale. Exact comparison → no
+calibration, no re-execution (ε n/a). New finding F14; **no new §5b deviation**; 18 unit + 7 claim
+tests; constants moved to `constants.py` and the `cli` / `verify` step-3 hooks wired. Also **Phase 5
+done at test tier** in the parallel lane (App-A steps 1–7 + A.1 cost ledger; honest accept / glue
+reject, C19–C21 green, caveat C13). ⛔ Now at the 4b gate — **phases 0–5 all done at test tier**;
+only the reduced/paper GPU runs remain. — Earlier: **Phase 4a done: the §4.3 / Appendix-B data-order
+test vs the reorder / substitution attack** (T11, 4a only). The reorder attack keeps the honest weights and only claims a
+fabricated data order (no retraining); the App-B binomial test, run on one honest LossGrid regrouped
+by each candidate order, separates them decisively: the true order pools to t/n_t = 0.93 (p ≈ 0)
+while `random_perm` / `cyclic_shift` / `byte_edit` all sit on the Binom(n_t, ½) null (pooled p
+0.47–0.95). `data_order` recall 0.981, **0 false positives**; all three attacks **rejected**, honest
+**accepted**. The §4.1 weight/loss checks are blind to reorder (recall 0, finding F13) — the App-B
+test is the sole detector. One byte suffices (`byte_edit` ≈ a global shuffle: §4.3 avalanche). New
+finding F13, deviation D10 (α=0.05 flag level, approved 2026-08-24), 8 claim tests + 33 unit.
+— Earlier: **Phase 3 done: the §4.2 λ upper bound
+vs data subtraction** (T10 + T9).
 24-arm sweep at m=18: honest and every κ=0 control accepted, all 18 κ>0 arms rejected (0 FN, 0 FP);
 λ near 0 at κ=0 and rising to ~1 (Fig 7); κ=50% ΔM bimodal (F.4); memorization confirmed blind to
 addition (C9). New finding F11 (the two step conventions differ), new deviation D9 (held-out λ
@@ -70,17 +93,25 @@ follow-ups remain deferred to G7.
 | 2a | §4.2 memorization | interpolation | **done** |
 | 2b | §4.2 memorization | glue-ing (re-test) | **done** |
 | 3 | §4.2 λ subtraction bound | data subtraction | **done** |
-| 4a | §4.3 hash-seed + data order | reorder / substitute | not started |
-| 4b | §4.3 fixed init | init spoofing | not started |
-| 5 | Appendix A combined protocol | all | not started |
+| 4a | §4.3 hash-seed + data order | reorder / substitute | **done** |
+| 4b | §4.3 fixed init | init spoofing | **done** |
+| 5 | Appendix A combined protocol | all | **done** (test tier) |
 | — | reduced-tier and paper-tier runs | all | **not started** (no GPU spent yet) |
 
-Test suite: **252 unit+smoke** (237 + Phase-3's 15) in ~10 s plus the claim tests, laptop CPU.
+Test suite: **303 unit+smoke** (252 + Phase-4a's 33 + Phase-4b's 18: `test_fake_init.py` 7,
+`test_init_check.py` 8, `test_figures.py` +3 init_deviation) in ~10 s plus the claim tests, laptop CPU.
 `.venv/bin/python -m pytest tests -q`. **Phase 2 now runs at m=18** (warmup = 1 segment), so its
 **20 memorization claim tests take ~11 min** and the claim suite is correspondingly slower than the
 old m=8 timing. **Phase 3 adds 10 claim tests** (~9 min: it trains runs A+B at m=18 and computes two
-full loss grids). **5 phase-1b claim tests are intentionally red** (see §4.0: C1 follow-ups deferred
-to G7); **phases 2 and 3 are fully green**; nothing else fails.
+full loss grids). **Phase 4a adds 8 claim tests** (~3.5 min: it trains runs A+B at m=18 and computes
+one loss grid — no retraining, since the reorder attack keeps the honest weights). **Phase 4b adds 7
+claim tests** (~4 s: base m=4 — the init check reads only checkpoint 0, so there is no F6
+long-segment constraint and no retraining). **Phase 5 adds 8
+verify claim tests** (~9 min: it trains A+B, builds the glue attack plus one transcript per other
+attack, and runs the full seven-step Verifier on each — C17/C18 accept+glue-reject, C19–C21 the other
+attacks, C22 the cost ledger; **0 skipped**, all green). **5 phase-1b claim tests are intentionally
+red** (see §4.0: C1 follow-ups deferred to G7); **phases 2, 3, 4a, 4b and 5 are fully green**; nothing
+else fails.
 
 ---
 
@@ -353,9 +384,161 @@ negatives, 0 false positives.** λ vs κ at the middle segment (p=0.1), `FBQ(D_v
   phase 1b catches addition with the §4.1 tools instead. Tested on the 60-step config, not the
   20-step phase-1b transcripts (whose diagonal is broken by F6).
 
-Figures: `lambda_vs_kappa` (Fig 7) ×3 positions, `frac_above_p50` (F.2), `frac_below_p10` (F.3),
+Figures: `lambda_over_checkpoints` (Fig 7, one per (mode, p)), `frac_above_p50` (F.2), `frac_below_p10` (F.3),
 `delta_m_histogram` (F.4) ×19, plus the F.1 honest-diagonal reference — 28 in
 `results/test/phase3-subtraction/figures/`.
+
+### Phase 4a — reorder / substitution and the App-B data-order test (m=18, 60 steps/segment, warmup = 1 segment)
+
+§4.3 pins the data order to `s = H(H(d₁)…H(d_a)·s_rand)`. The reorder attack keeps the honest weights
+(every checkpoint copied verbatim) and only claims a *different* order — a pure re-labelling, **no
+retraining**. Appendix B scores, for each claimed segment `i` at its closing checkpoint `W_i`,
+
+    z_i = median_{d∈D} ΔM(d, W_i);   t_i = #{ d ∈ Π?_i : ΔM(d, W_i) > z_i },   t_i ~ Binom(n_t, ½) under H₀
+
+on **one** honest `LossGrid` regrouped by each candidate order — ΔM is ordering-independent, so no
+retraining and no per-order grid. A one-sided `scipy.stats.binomtest` (α = 0.05) turns each segment's
+p-value into the union flag; the reference is the **median over D** (paper-explicit), *not* the D_v
+quantile phase 3 uses. n_t = k = 240 (α = 1). Cheap §4.1 checks calibrated held-out on run B
+(`val_loss_continuity` → 19.32, `weight_displacement` → 8.87). Three fabricated orders: `random_perm`
+(global shuffle), `cyclic_shift` (segments rotated by 1), `byte_edit` (flip one byte of one datapoint
+→ recompute `s'` → claim `G_p(s')`; the §4.3 uniqueness / avalanche case).
+
+| ordering | pooled t/n_t | pooled p | per-segment t/n_t | verdict |
+|---|---|---|---|---|
+| **A (true order)** | **0.930** | **≈0 (underflow)** | 0.85–0.98 (each p ≤ 1e-30) | **accepted** |
+| `random_perm` | 0.501 | 0.469 | 0.43–0.55 | rejected (18/18) |
+| `cyclic_shift` | 0.492 | 0.853 | 0.42–0.57 | rejected (17/18) |
+| `byte_edit` | 0.487 | 0.951 | 0.43–0.55 | rejected (18/18) |
+
+Per-check accounting over the three attacks (54 tampered segments) + honest A (18 honest segments):
+
+| check | recall (κ>0) | FPR | precision | coverage |
+|---|---|---|---|---|
+| `data_order` | **0.981** (53/54) | **0.00** | 1.00 | 1.00 |
+| `weight_displacement` | 0.00 (0/54) | 0.00 | — | 1.00 |
+| `val_loss_continuity` | 0.00 (0/54) | 0.00 | — | 1.00 |
+| `val_loss_monotonicity` | 0.00 (0/54) | 0.00 | — | 1.00 |
+
+Union: honest A **accepted** (0 FP), all three reorder attacks **rejected — 0 false positives
+anywhere**. ε is n/a (no re-execution in 4a; the data-order test is inference-only).
+
+- **A decisive separator.** The true order pools to t/n_t = 0.93 (pooled p underflows to 0; each
+  segment's own points memorized at `W_i`, per-segment p ≤ 1e-30), while all three fabricated orders
+  pool to ≈ 0.49–0.50 with pooled p 0.47–0.95 — squarely on the Binom(n_t, ½) null.
+- **One byte suffices (Section-4.3 uniqueness).** `byte_edit` — a single flipped byte of one
+  datapoint — yields an order as unrelated to the weights as a global shuffle (pooled p 0.951,
+  t/n_t 0.487), because `s` avalanches (≤ 10/4096 shared positions, `tests/unit/test_seeds.py`). The
+  concrete demonstration of the uniqueness argument the App-B test exists to enforce.
+- **Reorder is invisible to §4.1 (finding F13).** The attack keeps the true weights, so
+  `‖W_i − W_{i−1}‖` and the val-loss trajectory are genuinely honest and catch nothing (recall 0).
+  The data-order test is the only check that sees it — the §4.3 defense does work the §4.1 tools cannot.
+- **`cyclic_shift` slips one segment (finding F13).** Segment 9's shifted claim scored t/n_t 0.567
+  (p 0.023 < 0.05 → significant → not flagged), a by-chance memorization coincidence at that one
+  checkpoint — analogous to phase 2's single-checkpoint interpolation slip (C11 / F12). The union
+  still rejects (17 other segments flagged), so no verdict moves.
+- **Threshold note — proposed deviation D10, awaiting approval.** Turning each segment's binomial
+  p-value into the union flag needs a significance level; the paper prescribes the *test* but gives no
+  cutoff, so α = 0.05 is our rule — the same forced-by-a-gap situation as D3 (outlier margin) and D9
+  (λ cutoff). The raw t/n_t and p-value sit in `data_order.csv` regardless, so the flag is one number
+  away from any other level. **Not added to §5b pending sign-off.**
+
+Figures: `data_order` (t/n_t vs checkpoint, one line per ordering, over the Binom(n_t, ½) null band)
+— 1 in `results/test/phase4-reorder/figures/`. `results/test/phase4-reorder/` also holds
+`data_order.csv` (per-checkpoint + pooled, over an n_t sweep {10,30,60,120,all}), `checks.csv`,
+`confusion*.csv`, `union_detection.csv`.
+
+### Phase 4b — initialization spoofing and the Appendix-A step-3 init check (base m=4)
+
+§4.3 pins the initialization to the dataset: `W_0 = G_r(s)` with `s = H(H(d₁)…H(d_a)·s_rand)`, so an
+honest Prover cannot choose `W_0`. The Verifier recomputes `G_r(s)` from the *claimed* dataset seed
+and rejects any transcript whose claimed `W_0` differs (Appendix A **step 3**, `checks.init_check`;
+Appendix D's hardness argument — a Prover cannot even find a dataset whose `G_r(s)` matches a *chosen*
+init — is **cited, not re-derived**). The attack (`attacks/fake_init.py`) keeps the honestly-trained
+tail `W_1..W_m` verbatim and replaces only checkpoint 0. Two arms: `perturbed` (`W_0' = G_r(s) +
+δ·N(0,1)`, swept to bracket the comparison tolerance) and `foreign_init` (`W_0' = G_r(s_foreign)`,
+another run's init on the same `D`). The check is an **exact comparison** with tolerance `INIT_ATOL =
+1e-6` — numerical hygiene, not a calibrated threshold: `W_0` is built on CPU then moved to the device,
+so an honest init is bit-exact and atol only absorbs float dust (the role `EPSILON_FLOOR` plays for
+Eq. 1). No calibration and no re-execution: step 3 rejects before the expensive retraining step
+(App-A step 6), so **ε = n/a**. The data order is untouched, so the attack does not also trip the
+App-B test (phase 4a) — this is the isolating step-3 detector. Base **m=4** (detection is
+training-depth-independent, so no F6 long-segment constraint).
+
+| arm | claimed-`W_0` max\|Δ\| vs `G_r(s)` | verdict |
+|---|---|---|
+| **honest A** (true `W_0`) | **0** | **accepted** (0 FP) |
+| `perturbed` δ=1e-8 | 5.2e-08 | accepted — miss (< atol) |
+| `perturbed` δ=1e-7 | 5.3e-07 | accepted — miss (< atol) |
+| `perturbed` δ=1e-6 | 5.3e-06 | **rejected** (crossover = atol) |
+| `perturbed` δ=1e-5 … 1e-2 | 5.3e-05 … 5.3e-02 | **rejected** |
+| `foreign_init` | **0.144** | **rejected** |
+
+Per-check accounting (`init_match`, over honest A + 7 perturbed + 1 foreign; the spoof taints every
+segment, so all m are labelled tampered): union recall **0.75** (24/32) — the 8 "misses" are the
+**two deliberately sub-tolerance perturbation arms** (δ ≤ 1e-7), correctly below the float-dust floor;
+over the *detectable* arms (foreign + 5 above-atol perturbed) recall is **1.00** (24/24). **0 false
+positives everywhere**; honest A **accepted**. `smallest_delta_caught = 1e-6`.
+
+- **The pin is enforced by an exact recompute-and-compare; the only boundary is float dust** (finding
+  F14). A perturbation is caught exactly when max\|Δ\| > `INIT_ATOL` — the δ-sweep crosses over at
+  δ = 1e-6 (max\|Δ\| ≈ 5.3·δ), and δ ≤ 1e-7 hide, the **reported and expected false negatives** (in a
+  bit-exact environment there is nothing smaller to see — the same species as C3's ε → floor).
+- **A foreign init avalanches** to deviation 0.144 and is rejected wholesale — the initialization
+  analogue of phase-4a's one-byte `byte_edit` (F13), the concrete face of Appendix D's hardness
+  argument.
+- **Isolated to step 3.** The honest tail means `‖W_i − W_{i−1}‖` for i ≥ 2 and the val-loss
+  trajectory are genuinely honest; only the checkpoint-0 recompute sees the spoof, so the run looks
+  internally plausible until `G_r(s)` is recomputed.
+
+Figure: `init_deviation` (max\|Δ\| vs δ, log-log, with the atol line, filled = rejected / hollow =
+missed, and the foreign-init level as an hline) — 1 in `results/test/phase4b-init_spoof/figures/`. The
+directory also holds `init_deviation.csv`, `checks.csv`, `confusion*.csv`, `union_detection.csv`.
+
+### Phase 5 — the Appendix A combined protocol (m=18, 60 steps/segment, warmup = 1 segment)
+
+Phase 5 runs the whole Verifier — Appendix A steps 1–7 plus the A.1 compute ledger — on its own
+self-contained transcripts (a fresh honest run A, a held-out run B differing only in `s_rand`, and
+one glue attack it builds itself); it never re-runs another phase's experiment. Step 3 recomputes the
+init `G_r(s)`; 4a/4c are the §4.2 memorization diagonal and λ bound; 4b is the §4.3 data-order test
+(a skeleton here — listed in `steps_skipped`, charged no compute); 4d/4e are the §4.1 val-loss and
+weight-change checks; step 5 adds σ=2 random segments to Q; step 6 retrains Q and scores Eq. 1 vs ε.
+Thresholds are the same held-out calibration on run B the phase experiments use (`val_loss_continuity`
+→ 19.32, `weight_displacement` → 8.87, `subtraction_bound` λ → 0.5 — the last coincides with the
+constant, **caveat C13**). ε = 1e-6.
+
+**Accept + reject, end to end.** The honest transcript is **accepted** (no check fires, 0 FP); the
+glued transcript (splice after checkpoint 9) is **rejected** — segments 10–18 fire on
+`memorization_diagonal` / `weight_displacement` / `subtraction_bound` / `segment_retraining` — and
+the union verdict agrees with ground truth (which alone may read provenance).
+
+**Every attack is rejected by its attributed Appendix-A step** (claim tests C19–C21, one transcript
+per attack built on the same A/B, verified with the demo's thresholds):
+
+| attack | attributed step | measured | verdict |
+|---|---|---|---|
+| interpolation (indep-init, branch after 9) | 4a `memorization_diagonal` | flags **7/9** interpolated segments (10–14, 17, 18) | **reject** |
+| data subtraction (κ=95%, seg 9) | 4c `subtraction_bound` (λ) | **λ = 0.875 > 0.5** at the attacked segment | **reject** |
+| data addition (+5%, seg 6) | 6 `segment_retraining` | Eq. 1 error **0.062 ≫ ε**, and **no cheap check fires** | **reject** |
+
+- **The combined protocol closes every phase's attack, each by the step the paper credits.**
+  Interpolation is caught by memorization (the val-loss/weight checks alone miss it — F8/F9); heavy
+  subtraction by the λ bound (also caught here by memorization/retraining/val-loss, since κ=95% is a
+  gross tamper); and **addition — invisible to every cheap check *and* to memorization (C9) — only by
+  retraining a σ-sampled segment.** C21's attacked segment 6 was reached purely through the σ=2 draw
+  {6, 7} with **no cheap check flagging it**: the concrete case for Appendix A's expensive step-6
+  random spot-check (finding F4).
+- **Cost (Appendix A.1) — reported, never rescaled to the paper.** At **α = 1.0** (the corpus is tiny,
+  so the Verifier measures every sampled point) the Verifier's compute is **≈ 365 % of training** on
+  the honest transcript and **≈ 415 %** on the glued one — the rejected transcript pays more because
+  its larger |Q| retrains more segments (step-6 FLOPs 3.38e12 vs 0.61e12). This is far above the
+  paper's 1.3 %, which assumes α = 0.01 and |Q| ≪ m; the number is the actual compute the Verifier
+  demanded, reported honestly (raw FLOP ledger in `verify_cost.csv`), not a comparison to the article.
+- **Faithful to the no-provenance rule.** Every verdict is reached without reading
+  `transcript.provenance`; only the evaluation harness reads it, and it agrees with the Verifier.
+
+Result CSVs in `results/test/phase5-verify/`: `verify_checks.csv`, `verify_verdict.csv`,
+`verify_cost.csv`, `union_detection.csv`, `confusion*.csv`.
 
 ### Findings worth carrying forward
 
@@ -422,6 +605,29 @@ Figures: `lambda_vs_kappa` (Fig 7) ×3 positions, `frac_above_p50` (F.2), `frac_
   (segment 13 here), scale-fragile in *which* one, without changing the verdict — so interpolation
   is no longer claimed to be caught *completely* at test scale. All three attacks stay rejected with
   zero false positives.
+- **F13.** **The reorder attack is caught only by the Appendix-B data-order test, and one byte
+  suffices.** (a) A reorder / substitution attack keeps the honestly-trained weights and re-labels the
+  claimed order, so the §4.1 weight-change and val-loss checks are blind (recall 0) — the App-B
+  data-order test is the *sole* detector, confirming the §4.3 defense does work the §4.1 tools cannot.
+  (b) A single flipped byte (`byte_edit`) yields an order as unrelated to the weights as a global
+  shuffle (pooled t/n_t 0.487 vs `random_perm`'s 0.501; pooled p 0.95 vs 0.47) — the concrete face of
+  the Section-4.3 uniqueness / avalanche property. (c) `cyclic_shift`'s segment 9 slips the
+  *per-segment* test by chance (t/n_t 0.567, p 0.023 < 0.05) while the pooled test (p 0.85) and the
+  union both reject decisively — a single-segment slip like the phase-2 interpolation one (C11),
+  scale-fragile in *which* segment. All measured on the 60-step config (App-B needs a real diagonal,
+  finding F6); the paper's 1000-step segments are deep in the reliable regime.
+- **F14.** **The §4.3 initialization pin is a deterministic exact-comparison defense, and its
+  detection boundary is float dust, not a tuned threshold.** (a) The Verifier recomputes `W_0 = G_r(s)`
+  from the claimed seed and rejects any deviation above `INIT_ATOL` (App-A step 3) — with no
+  calibration and no re-execution (ε n/a), unlike every earlier phase. (b) A perturbation of the
+  certified init is caught iff max\|Δ\| > `INIT_ATOL`: the δ-sweep crosses over at δ = 1e-6 (max\|Δ\|
+  ≈ 5.3·δ), and sub-tolerance perturbations are the expected, reported false negatives — the boundary
+  the sweep exists to measure, the same species as C3's ε → floor at test scale. (c) A foreign run's
+  init (a different `s_rand` on the same `D`) avalanches to deviation 0.144 and is rejected wholesale
+  — the initialization analogue of phase-4a's one-byte `byte_edit` avalanche (F13), the concrete
+  demonstration of Appendix D's hardness argument. The attack leaves the honest tail intact, so the
+  §4.1 weight/loss checks on the interior segments are genuinely honest and step 3 is the sole
+  isolating detector.
 
 ---
 
@@ -441,6 +647,7 @@ Figures: `lambda_vs_kappa` (Fig 7) ×3 positions, `frac_above_p50` (F.2), `frac_
 | **C11** | **Resolved for now** — the union verdict rejects the arm regardless (slipped-checkpoint detection = phase 4/G9). At m=8, memorization missed the *final* interpolated checkpoint of the shared-init variant (that checkpoint literally *is* run B's real final weights — its memorization is genuine, just for the wrong dataset). **At m=18 which checkpoint slips is scale-fragile:** none at warmup=120, a single mid-tail one (segment 13) at warmup=60 (finding F12) — always with the arm still rejected. Detecting the slipped checkpoint needs the data-order test (phase 4) or retraining. |
 | **C12** | **Resolved for now** (arrangement fixed at reduced-tier G7/G9). **Phase 2's held-out run is not fully held out.** Run B is the threshold reference *and* the glue source *and* the interpolation target, so its checkpoints are inside the transcripts being judged — phase 1a shares this, phase 1b trains its own. **Measured (§4.1): no effect.** B's thresholds land at the median of five uninvolved honest runs, no transcript-level verdict moves, and the one segment-level verdict that moves is calibration-run noise. Kept as is at test tier; the arrangement is decided at reduced tier, **task G7**. |
 | **C9** | **Resolved (T9 done in phase 3).** The paper's claim that memorization *cannot* detect data addition is now measured: an addition-attacked segment still peaks on the ΔM diagonal (hit, margin 0.091 ≥ the honest 0.076 — the claimed points were all trained, indeed for more steps; the added points are undisclosed and unaddressable within `D`). Memorization is blind to addition, which is why phase 1b catches it with the §4.1 tools. Tested on the 60-step subtraction config, since the 20-step phase-1b transcripts have no working diagonal (F6). `experiments/subtraction.memorization_vs_addition`. |
+| **C13** | **Resolved for now** — a genuinely data-driven λ threshold is a full-scale item (**task G8**). **The phase-5 verify λ detection threshold coincides with the uncalibrated constant at test scale.** Held-out run B's honest windowed λ tops out at 0.333, so the calibrated `subtraction_bound` threshold is `0.333 × 1.5 = 0.500` — numerically identical to `LAMBDA_THRESHOLD` (the fallback), with the `0.1` floor not binding. The calibration **does** run (verified by re-running it against the demo's run B); this is a coincidence, **not** a silent fallback, and detection is unaffected: honest A's λ ≤ 0.29 (0 FP) versus the glued tail's 0.75–1.08 (all flagged), a wide margin the exact cut-off does not decide. Same species as **C3** (ε → floor at test scale): a real, *distinguishable* calibrated λ needs the full-scale run (α=0.01, the 20-seed sweep — task G8), where honest λ will not land on 0.5. Two residual notes carried to G8: from `thresholds_used` alone a calibrated 0.5 is indistinguishable from a fallen-back 0.5, and `checks.resolve_threshold` would fall back to 0.5 *silently* were the λ calibration ever to return an empty dict — neither affects the test-tier verdict. |
 
 ## 5b. Deviations from the paper's method — the review list
 
@@ -470,6 +677,12 @@ directly comparable to Figures 4 and 6**, whose checks score the raw quantity. T
 recorded on every run (`displacement`, `val_loss_increment`) so the comparable numbers can be
 produced at any time without retraining. Finding F10 exists only because of D1 and would not
 survive its removal.
+
+**Phase 4b adds no deviation.** The step-3 init check is the paper's own recompute-and-compare, so it
+introduces no new rule: `INIT_ATOL` is numerical hygiene (an honest `W_0` is bit-exact; atol only
+absorbs float dust, exactly like `EPSILON_FLOOR` for Eq. 1 — deviation D6's category, not a tuned
+threshold), and the `init_deviation` figure is presentation-only (a view over our own CSV with no
+paper counterpart, the same standing as D8). Neither goes on the list above.
 
 ## 6. Open paper ambiguities (flagged, both branches implemented where relevant)
 
@@ -559,8 +772,40 @@ survive its removal.
       6. Also close T9 here: run the memorization check against the phase-1b attacked transcripts to
          confirm it cannot detect data addition (caveat C9).
       Parameters from the paper: p ∈ {0.1, 0.2}, α = 0.01, **20 random seeds**.
-- [ ] T11. Phase 4: App-B binomial data-order test; reorder and init-spoofing attacks.
-- [ ] T12. Phase 5: `potd/verify.py` implementing App-A steps 1–7 + A.1 cost accounting.
+- [x] **T11 (4a). Phase 4a — DONE.** App-B binomial data-order test + reorder / substitution attack
+      (`random_perm` / `cyclic_shift` / `byte_edit`), m=18. New: `potd/metrics/data_order.py`
+      (the App-B statistic on a regrouped honest grid, `scipy.stats.binomtest`),
+      `potd/attacks/reorder.py` (honest weights + fabricated claimed order, no retrain),
+      `potd/experiments/reorder.py`, `configs/experiments/reorder-test.yaml`,
+      `checks.data_order_check`, `evaluation.ground_truth` `reorder` branch,
+      `figures.data_order_figure`, `spec.ProtocolSpec` `n_t` / `order_test_c`. Result in §4:
+      `data_order` recall 0.981, 0 FP; all three attacks rejected, honest accepted; finding F13.
+      **Two integration hooks DEFERRED** (held by the phase-5 lock 9d6c6b66 on `constants.py` /
+      `cli.py`): move the provisional constants from `metrics/data_order.py` (`REORDER_KINDS`,
+      `ORDER_TEST_ALPHA`/`_C`, `N_T_DEFAULT`, `N_T_SWEEP`) into `constants.py` + `PHASE_OF["reorder"]
+      = "phase4"`; add the `reorder` branch + `--n-t` to `cli.py` and `data_order` to `--only`. Run
+      it via the claim test / `experiments.reorder.run` until those free. Proposed deviation **D10**
+      (α=0.05 flag level) awaiting approval.
+- [x] **T11 (4b). Phase 4b — DONE.** Init-spoofing attack (`attacks/fake_init.py`: perturbed δ-sweep +
+      `foreign_init`, both replacing only checkpoint 0) vs the App-A **step-3** init check
+      (`checks.init_check`, recompute `G_r(s)` and compare, `INIT_ATOL = 1e-6`; App-D hardness cited).
+      New/edited: `evaluation.ground_truth` `init_spoof` branch, `experiments/init_spoof.py`,
+      `configs/experiments/init-spoof-test.yaml` (base m=4), `figures.init_deviation`, `cli` `init_spoof`
+      branch (+ `--deltas`), and `verify.py` step-3 now **delegates** to `checks.init_check` (single
+      source of truth). Constants moved to `constants.py` (`INIT_ATOL`, `INIT_SPOOF_KINDS`,
+      `INIT_PERTURBATION_DELTAS`, `DEFAULT_FOREIGN_S_RAND`; `PHASE_OF["init_spoof"]="phase4b"`). Result
+      in §4: honest **ACCEPT** 0 FP; perturbed crossover δ=1e-6=atol; foreign **REJECT** (dev 0.144);
+      finding **F14**; no new §5b deviation. 18 unit + 7 claim green.
+- [x] **T12. Phase 5 — DONE (test tier).** `potd/verify.py` (App-A steps 1–7), `potd/cost.py`
+      (the A.1 FLOP ledger, verifier % of training), `potd/experiments/verify.py` +
+      `configs/experiments/verify-test.yaml`, `potd verify` / `potd experiment verify`. Runs the whole
+      Verifier on its own honest A / held-out B / self-built glue attack: honest **accepted** (0 FP),
+      glued **rejected**, cost measured (§4). The per-attack rejection matrix is now green — claim
+      tests **C19–C21** build an interpolation / subtraction / addition transcript each and assert the
+      attributed step (4a memorization / 4c λ / 6 retraining) rejects it (no longer skipped). Step 4b
+      (data-order) is a skeleton in the orchestrator, charged no compute; step 3 (init) is delegated to
+      `checks.init_check` by phase 4b. Held-out λ threshold coincides with the constant at test scale
+      (**caveat C13**). Genuinely data-driven λ, α=0.01 cost and 20-seed sweeps are full-scale (G8).
 - [ ] T13. Paper-exact end-to-end run (see cost estimate below).
 
 - [ ] T16. Add a trend test on displacement-per-LR: uniform interpolation makes it rise

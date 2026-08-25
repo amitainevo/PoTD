@@ -1,0 +1,45 @@
+# Phase 4a (Section 4.3 data order, Appendix-B test) at test scale.
+#
+# The Appendix-B test scores the memorization delta dM regrouped by a claimed order, so it needs a
+# real memorization diagonal: a segment must be long compared with Adam's momentum horizon
+# 1/(1-beta1) ~ 10 steps or the diagonal collapses (finding F6). steps_per_segment is 60 (horizon/
+# segment ~ 0.17, the regime where the measured honest hit rate is 1.000) -- the same setting the
+# finalized memorization and subtraction configs use, so phase 4a is comparable with phases 2 and 3.
+#
+# m = 18 (matching phases 1b/2/3), the paper's segment count. The reorder attack keeps the honest
+# weights and only re-labels which data produced which checkpoint, so there is no per-arm data
+# budget beyond the honest run itself.
+#
+# Divisibility: micro_batch 4 x accum 1 = 4 datapoints/step, 60 steps => k = 240 datapoints/segment.
+# Training uses m*k = 18*240 = 4,320 datapoints and n_val = 240 (= k), a total of 4,560 of the
+# corpus's 4,718 (block_size 64). The claimed orders (random_perm / cyclic_shift / byte_edit) are
+# permutations of the same D, so they need no extra data.
+extends: ../tiers/test.yaml
+
+run_id: A
+notes: "phase 4a: reorder/substitution attack vs the Appendix-B data-order test, test scale"
+
+data:
+  name: shakespeare
+  tokens_file: train.bin
+  # No undisclosed pools: the reorder attack stays inside the declared D (it only claims a different
+  # order over the same datapoints), unlike the addition attack.
+
+train:
+  micro_batch_size: 4
+  grad_accum_steps: 1        # 4 datapoints/step
+  steps_per_segment: 60      # k = 240 datapoints per segment
+  # warmup = exactly one segment (not the 11.1% Appendix-E fraction, which is 2 segments at m=18 and
+  # starves segments 1-2's memorization diagonal; see finding F12).
+  warmup_steps: 60
+  log_every: 0
+
+protocol:
+  num_segments: 18           # the paper's m
+  n_val: 240                 # n_v = k
+  alpha: 1.0                 # tiny corpus: score every datapoint (the most powerful n_t)
+  # Appendix-B knobs. n_t null => the test scores every datapoint the claimed order assigns to a
+  # segment (with alpha=1.0 that is all k=240 of it, the strongest test); order_test_c = 0.5 is the
+  # coin-flip null (above/below the dataset median for data unrelated to the weights).
+  n_t: null
+  order_test_c: 0.5

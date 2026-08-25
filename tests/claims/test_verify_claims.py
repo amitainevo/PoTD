@@ -14,10 +14,15 @@ end to end, which is what exercises steps 1-7 and the cost ledger.
 
 from __future__ import annotations
 
+import dataclasses
+
 import pytest
 
 from potd import constants, paths
 from potd import spec as spec_mod
+from potd import trainer as trainer_mod
+from potd import verify as verify_mod
+from potd.attacks import data_addition, data_subtraction, interpolate
 from potd.experiments import verify as vexp
 
 pytestmark = pytest.mark.slow
@@ -32,6 +37,24 @@ def demo(tmp_path_factory, corpus_available):
     spec = spec_mod.load(CONFIG)
     workdir = tmp_path_factory.mktemp("phase5")
     return vexp.run(spec, workdir, epsilon_replicates=1)
+
+
+def _reverify(attacked, demo, *, prepared, sigma=None):
+    """Run the same Verifier the demo ran (same held-out thresholds, epsilon, alpha/beta/p) on a
+    freshly built attack transcript. Reuses the demo's calibrated numbers so C19-C21 measure the
+    Verifier, not a re-calibration."""
+    s = demo["summary"]
+    return verify_mod.verify(
+        attacked,
+        thresholds=s["thresholds_used"], epsilon=s["epsilon"], prepared=prepared,
+        alpha=s["alpha"], beta=s["beta"], p=s["p"],
+        sigma=s["sigma"] if sigma is None else sigma, replicates=(0,),
+    )
+
+
+def _fired(rep):
+    """The (segment, check) pairs the Verifier rejected on."""
+    return {(r["segment"], r["check"]) for r in rep.reason}
 
 
 # -- C17 --------------------------------------------------------------------------------
@@ -102,21 +125,76 @@ def test_rejected_run_pays_more_for_retraining(demo):
     assert glued.cost.training_passes.get("6", 0) > honest.cost.training_passes.get("6", 0)
 
 
-# -- C19-C21: follow-ups (verify against the other attacks) ------------------------------
-
-@pytest.mark.skip(reason="phase-5 follow-up: build an interpolation transcript and assert "
-                         "memorization (4a) rejects it")
-def test_c19_interpolation_rejected_by_memorization():
-    pass
+# -- C19-C21: the combined Verifier rejects every attack, each via its attributed step ---
+# The demo above proves accept + glue-reject; these three build one transcript per remaining
+# attack (reusing the demo's honest A/B and its held-out thresholds) and assert the Appendix-A
+# step the paper credits with catching that attack is the one that fires.
 
 
-@pytest.mark.skip(reason="phase-5 follow-up: build a subtraction transcript and assert the lambda "
-                         "bound (4c) rejects it")
-def test_c20_subtraction_rejected_by_lambda_bound():
-    pass
+def test_c19_interpolation_rejected_by_memorization(demo, tmp_path):
+    """C19 / Figure 5: interpolation is caught by the memorization diagonal (step 4a).
+
+    Independently-initialised A and B are not mode-connected, so interpolating A->B over the tail
+    breaks the memorization diagonal on the fabricated checkpoints (finding F8); the val-loss and
+    weight checks alone would not suffice."""
+    a, b = demo["transcripts"][constants.HONEST_RUN], demo["transcripts"][constants.HOLDOUT_RUN]
+    m = a.num_segments
+    prepared = trainer_mod.prepare(spec_mod.load(CONFIG))
+    attacked = interpolate.interpolate(a, b, tmp_path / "interp",
+                                       branch_after=m // 2, overwrite=True)
+    rep = _reverify(attacked, demo, prepared=prepared)
+
+    assert rep.verdict == "reject", f"interpolation accepted; reason={rep.reason}"
+    mem_segs = {seg for seg, chk in _fired(rep) if chk == "memorization_diagonal"}
+    interpolated = set(range(m // 2 + 1, m + 1))
+    assert mem_segs & interpolated, \
+        f"memorization flagged no interpolated segment ({interpolated}); fired={_fired(rep)}"
 
 
-@pytest.mark.skip(reason="phase-5 follow-up: build a data-addition transcript and assert step 6 "
-                         "(retraining) rejects it")
-def test_c21_addition_rejected_by_retraining():
-    pass
+def test_c20_subtraction_rejected_by_lambda_bound(demo, tmp_path):
+    """C20 / Figure 7: heavy data subtraction is caught by the lambda bound (step 4c).
+
+    At kappa=95% the retained points cannot memorize the whole claimed segment, so lambda at the
+    attacked checkpoint rises to ~1 and clears the held-out threshold (0.5)."""
+    a = demo["transcripts"][constants.HONEST_RUN]
+    prepared = trainer_mod.prepare(spec_mod.load(CONFIG))
+    seg = a.num_segments // 2
+    attacked = data_subtraction.data_subtraction(
+        a, prepared, tmp_path / "sub", segment=seg, fraction=0.95,
+        mode="resample_retained", overwrite=True)
+    rep = _reverify(attacked, demo, prepared=prepared)
+
+    assert rep.verdict == "reject", f"subtraction accepted; reason={rep.reason}"
+    assert (seg, "subtraction_bound") in _fired(rep), \
+        f"lambda bound did not flag attacked segment {seg}; fired={_fired(rep)}"
+
+
+def test_c21_addition_rejected_by_retraining(demo, tmp_path):
+    """C21 / Figure 6-right: data addition is caught only by segment retraining (step 6).
+
+    Memorization is blind to addition (the claimed points were all trained -- caveat C9) and the
+    cheap checks miss a small addition, so the attacked segment is caught by the step-5 random
+    spot-check feeding step 6: retraining on the *claimed* data reproduces the honest weights, which
+    differ from the attacked ones by far more than epsilon. We attack a segment the sigma-sampling
+    will examine, which is exactly the Appendix-A mechanism for catching cheap-check-invisible
+    tampering."""
+    a = demo["transcripts"][constants.HONEST_RUN]
+    m = a.num_segments
+    spec = spec_mod.load(CONFIG)
+    prepared = trainer_mod.prepare(spec)
+    # the Prover reaches an undisclosed pool the Verifier cannot address (mapped past the end of D).
+    spec_pooled = dataclasses.replace(
+        spec, data=dataclasses.replace(spec.data, pools={"same_dist": "data/shakespeare/val.bin"}))
+    prepared_attack = trainer_mod.prepare(spec_pooled, with_pools=True)
+
+    sigma = demo["summary"]["sigma"]
+    seg = verify_mod._sample_extra_segments(m, [], sigma, prepared.seed)[0]
+    attacked = data_addition.data_addition(
+        a, prepared_attack, tmp_path / "add", segment=seg, pool="same_dist",
+        fraction=0.05, mode="extra_steps", overwrite=True)
+    rep = _reverify(attacked, demo, prepared=prepared)
+
+    assert seg in rep.Q, f"attacked segment {seg} was not examined (Q={rep.Q})"
+    assert rep.verdict == "reject", f"addition accepted; reason={rep.reason}"
+    assert (seg, "segment_retraining") in _fired(rep), \
+        f"step 6 did not flag attacked segment {seg}; fired={_fired(rep)}"

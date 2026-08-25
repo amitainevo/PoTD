@@ -137,7 +137,7 @@ a segment is still hundreds of steps — far above the momentum horizon — so i
 making F11 a small-scale artifact to note rather than a paper claim.
 
 **Verify.** `results/<tier>/phase3-subtraction/lambda.csv` carries a `seed` column with 20 values
-per arm, the `lambda_vs_kappa` figure shows whiskers, and `summary.json` records the frozen
+per arm, the `lambda_over_checkpoints` figure shows whiskers, and `summary.json` records the frozen
 λ threshold and the run it came from.
 
 ---

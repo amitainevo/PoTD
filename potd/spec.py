@@ -89,6 +89,12 @@ class ProtocolSpec:
     sigma: int = 2  # extra random segments added to Q
     epsilon: float | None = None  # Eq. 1 acceptance threshold; None -> calibrate
     s_rand: int = 0  # the Prover's 32-bit contribution to s
+    # Appendix B (phase 4) data-order test: n_t is how many datapoints per claimed segment the test
+    # scores (None -> every sampled point the claimed order assigns to the segment); order_test_c is
+    # the null success probability of the binomial test (0.5 -- above/below the median is a coin flip
+    # for data unrelated to the weights). Both are Verifier knobs, recorded in the manifest.
+    n_t: int | None = None
+    order_test_c: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -141,6 +147,10 @@ class ExperimentSpec:
             raise ValueError(f"protocol.alpha must be in (0, 1], got {p.alpha}")
         if any(not 0.0 < q < 1.0 for q in p.p_quantiles):
             raise ValueError(f"protocol.p_quantiles must all be in (0, 1), got {p.p_quantiles}")
+        if not 0.0 < p.order_test_c < 1.0:
+            raise ValueError(f"protocol.order_test_c must be in (0, 1), got {p.order_test_c}")
+        if p.n_t is not None and p.n_t <= 0:
+            raise ValueError(f"protocol.n_t must be positive or null, got {p.n_t}")
         if m.n_embd % m.n_head:
             raise ValueError(f"n_embd ({m.n_embd}) must be divisible by n_head ({m.n_head})")
         if t.determinism == "strict" and t.device.startswith("mps"):

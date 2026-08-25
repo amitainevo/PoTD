@@ -107,6 +107,20 @@ def ground_truth(transcript: Transcript, num_segments: int | None = None) -> Seg
                              frozenset(every - {attacked} - excluded),
                              frozenset(excluded))
 
+    if kind == "reorder":
+        # The Prover keeps the true weights but claims a fabricated data order, so *every* segment
+        # misreports which data produced its checkpoint -- there is no honest prefix. A correct
+        # data-order test flags all of them; the Section-4.1 weight/loss checks see honest weights
+        # and (correctly) flag none, which is the false-negative story to report.
+        return SegmentLabels(frozenset(every), frozenset())
+
+    if kind == "init_spoof":
+        # The claimed W_0 is not the certified G_r(s), so every checkpoint descends from an
+        # uncertified initialization: there is no honest prefix, and Appendix-A step 3 taints the
+        # whole transcript. `init_check` emits the same verdict for every segment, so labelling all
+        # of them tampered makes recall and FPR well defined over the segment-keyed harness.
+        return SegmentLabels(frozenset(every), frozenset())
+
     raise ValueError(f"no ground-truth rule for provenance kind {kind!r}")
 
 

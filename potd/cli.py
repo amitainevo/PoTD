@@ -176,6 +176,15 @@ def cmd_experiment(args) -> int:
                               calibrate_on_holdout=calibrate,
                               modes=modes, kappas=kappas,
                               retrain_forward=args.retrain_forward)
+    elif args.name == "init_spoof":
+        from .experiments import init_spoof
+
+        # Section 4.3 initialization spoofing vs Appendix-A step 3. No calibration and no
+        # re-execution: step 3 is an exact recompute-and-compare, so --replicates and
+        # --no-holdout-calibration do not apply. --deltas overrides the perturbation sweep.
+        deltas = (tuple(float(x) for x in args.deltas.split(","))
+                  if args.deltas else constants.INIT_PERTURBATION_DELTAS)
+        out = init_spoof.run(spec, workdir, reuse=args.reuse, deltas=deltas)
     elif args.name == "verify":
         from .experiments import verify as verify_exp
 
@@ -196,8 +205,13 @@ def cmd_experiment(args) -> int:
     if verdicts:
         print("\n== verdicts ==")
         print(report.markdown_table([{"config": k, **v} for k, v in verdicts.items()]))
-    print(f"\nepsilon = {out['summary']['epsilon']:.3e} "
-          f"(from {len(out['summary']['epsilon_calibration_errors'])} honest re-executions)")
+    eps = out["summary"].get("epsilon")
+    if eps is None:
+        # init_spoof: step 3 is an exact comparison, so there is no re-execution and no epsilon.
+        print("\nepsilon = n/a (step 3 rejects on an exact W_0 comparison; no re-execution)")
+    else:
+        print(f"\nepsilon = {eps:.3e} "
+              f"(from {len(out['summary']['epsilon_calibration_errors'])} honest re-executions)")
     print(f"raw results: {d}")
     return 0
 
@@ -371,6 +385,9 @@ def build_parser() -> argparse.ArgumentParser:
                         "subtraction: resample_retained,fewer_steps")
     p.add_argument("--kappas", default=None,
                    help="subtraction only: comma-separated subtraction rates, e.g. 0,0.05,0.5,0.95")
+    p.add_argument("--deltas", default=None,
+                   help="init_spoof only: comma-separated perturbation magnitudes bracketing "
+                        "INIT_ATOL, e.g. 1e-8,1e-7,1e-6,1e-5")
     p.add_argument("--no-holdout-calibration", action="store_true",
                    dest="no_holdout_calibration",
                    help="use the fixed z_threshold=4.0 instead of calibrating the outlier "
@@ -398,7 +415,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--only", default=None,
                    help="comma-separated subset of: displacement, val_loss, "
                         "memorization_matrix, memorization_over_time, retraining, decay, "
-                        "lambda_vs_kappa, frac_above_p50, frac_below_p10, delta_m_histogram")
+                        "lambda_over_checkpoints, frac_above_p50, frac_below_p10, "
+                        "delta_m_histogram")
     p.set_defaults(func=cmd_figures)
 
     p = sub.add_parser("check", help="verify transcript integrity hashes")

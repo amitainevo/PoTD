@@ -69,7 +69,7 @@ HONEST_LABELS = (HONEST_RUN, "honest", "HONEST")
 
 # --- experiment -> phase directory ----------------------------------------------------
 PHASE_OF = {"glue": "phase1a", "addition": "phase1b", "memorization": "phase2",
-            "subtraction": "phase3", "verify": "phase5"}
+            "subtraction": "phase3", "init_spoof": "phase4b", "verify": "phase5"}
 
 # --- Appendix A.1 compute accounting (phase 5) ----------------------------------------
 # The Verifier's cost is measured in FLOPs against the model's own per-token FLOP count
@@ -120,6 +120,22 @@ LAMBDA_THRESHOLD = 0.5
 # lambda is ~0 -- analogous to EPSILON_FLOOR -- not a detection knob. Deviation D9 (docs/PROGRESS.md
 # §5b): the paper gives no numeric lambda cut-off, so the calibration rule (margin, floor) is ours.
 LAMBDA_FLOOR = 0.1
+
+# --- Section 4.3 initialization spoofing + Appendix-A step 3 init check (phase 4b) ----
+# W_0 = G_r(s) is built on CPU then moved to the device, so an honest initialization is bit-exact;
+# INIT_ATOL only absorbs float dust in the step-3 comparison (checks.init_check, and verify.py's
+# step 3, which delegates to it). This is the same role EPSILON_FLOOR plays for Eq. 1 -- numerical
+# hygiene, not a tuned detection threshold -- so it is NOT a Section-5b method deviation.
+INIT_ATOL = 1e-6
+# The two spoofing arms (attacks/fake_init.py). `perturbed` nudges the certified W_0 by delta*N(0,1)
+# and is swept to bracket INIT_ATOL; `foreign_init` claims another run's G_r(s_foreign) wholesale.
+INIT_SPOOF_KINDS = ("perturbed", "foreign_init")
+# Perturbation magnitudes swept by the experiment, straddling INIT_ATOL (three below, four at/above),
+# so the detection-vs-delta figure shows exactly where the exact comparison starts to bite.
+INIT_PERTURBATION_DELTAS = (1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2)
+# s_rand for the foreign initialization: any value != the honest s_rand (test tier uses 0). One bit
+# of difference avalanches the whole seed, so G_r(s_foreign) is unrelated to the certified W_0.
+DEFAULT_FOREIGN_S_RAND = 1
 
 # --- presentation ---------------------------------------------------------------------
 BYTES_PER_MB = 1e6

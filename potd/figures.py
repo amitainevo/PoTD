@@ -46,7 +46,8 @@ from . import report  # noqa: E402
 
 FIGURE_KINDS = ("displacement", "val_loss", "memorization_matrix", "memorization_over_time",
                 "retraining", "decay",
-                "lambda_vs_kappa", "frac_above_p50", "frac_below_p10", "delta_m_histogram")
+                "lambda_over_checkpoints", "frac_above_p50", "frac_below_p10", "delta_m_histogram",
+                "data_order", "init_deviation")
 
 # The memorization figures come in an `M` and a `ΔM` flavour, but only ΔM is auto-rendered:
 # ΔM is the statistic that tracks the diagonal (finding F7) while `M` keeps growing to the end
@@ -71,11 +72,12 @@ DPI = 150
 # ---------------------------------------------------------------------------------------
 
 def series_key(rows: Sequence[dict]) -> str:
-    """Which column names the series: phase 1a/2 use `transcript`, phase 1b uses `config`."""
-    for candidate in ("transcript", "config"):
+    """Which column names the series: phase 1a/2 use `transcript`, phase 1b uses `config`, phase 4
+    (the data-order test) uses `ordering`."""
+    for candidate in ("transcript", "config", "ordering"):
         if rows and candidate in rows[0]:
             return candidate
-    raise KeyError("no series column found (expected 'transcript' or 'config')")
+    raise KeyError("no series column found (expected 'transcript', 'config' or 'ordering')")
 
 
 def _labels(rows: Sequence[dict], key: str) -> list[str]:
@@ -525,40 +527,44 @@ def decay_figure(rows: Sequence[dict], *, transcript: str | None = None,
 # 7. the data-subtraction lambda bound -- Figure 7 (phase 3)
 # ---------------------------------------------------------------------------------------
 
-def lambda_vs_kappa_figure(rows: Sequence[dict], *, segment: int,
-                           summary: dict | None = None, title: str | None = None) -> Figure:
-    """lambda against the subtraction rate kappa at one attacked segment, one line per (mode, p).
+def lambda_over_checkpoints_figure(rows: Sequence[dict], *, mode: str, p: float,
+                                   summary: dict | None = None, title: str | None = None) -> Figure:
+    """lambda against checkpoint index, one line per subtraction rate kappa -- the paper's Figure 7.
 
-    The paper's Figure 7: lambda is a tight bound (near 0, near the dashed lambda=kappa line) for the
-    honest kappa=0 point and rises -- providing no bound -- as kappa grows.
+    x = checkpoint i (W_i closes claimed segment i); y = lambda(Pi_i, p, W_i). The honest kappa=0
+    run traces a tight bound near 0 across every checkpoint; each kappa>0 attack rises above it at
+    the segment(s) it secretly subtracted from -- a higher kappa giving a looser (higher) bound.
+    Faceted by step-convention `mode` and quantile `p` (both reported: ambiguity #3 / finding F11).
     """
-    arms = [r for r in rows if r.get("attacked") and int(r["segment"]) == segment]
-    if not arms:
-        raise ValueError(f"no lambda rows for attacked segment {segment}")
-    fig, ax = plt.subplots(figsize=(7, 4.4), dpi=DPI)
-
-    pairs: list[tuple[str, float]] = []
-    for r in arms:
-        pair = (str(r["mode"]), float(r["p"]))
-        if pair not in pairs:
-            pairs.append(pair)
-    for i, (mode, p) in enumerate(sorted(pairs)):
-        pts = sorted(((float(r["kappa"]), _numeric(r.get("lambda")))
-                      for r in arms if str(r["mode"]) == mode and float(r["p"]) == p),
-                     key=lambda t: t[0])
-        if not pts:
+    p = float(p)
+    honest = sorted(((int(r["segment"]), _numeric(r.get("lambda")))
+                     for r in rows
+                     if str(r["mode"]) == "honest" and abs(float(r["p"]) - p) < 1e-9),
+                    key=lambda t: t[0])
+    attacks: dict[float, list[tuple[int, float]]] = {}
+    for r in rows:
+        if str(r["mode"]) != mode or abs(float(r["p"]) - p) >= 1e-9:
             continue
-        xs, ys = zip(*pts)
-        ax.plot(xs, ys, marker="o", markersize=4, label=f"{mode}, p={p:g}",
-                color=ATTACK_COLORS[i % len(ATTACK_COLORS)], linewidth=1.6, zorder=2)
+        kappa = float(r["kappa"])
+        if kappa <= 0.0:          # kappa=0 controls coincide with the honest trace
+            continue
+        attacks.setdefault(kappa, []).append((int(r["segment"]), _numeric(r.get("lambda"))))
+    if not honest and not attacks:
+        raise ValueError(f"no lambda rows for mode {mode!r}, p={p:g}")
 
-    hi = max(float(r["kappa"]) for r in arms)
-    ax.plot([0.0, hi], [0.0, hi], linestyle="--", color="#8d99ae", linewidth=1.0, zorder=1,
-            label=r"$\lambda=\kappa$ (tight bound)")
-    ax.set_xlabel(r"subtraction rate $\kappa$")
+    fig, ax = plt.subplots(figsize=(7, 4.4), dpi=DPI)
+    if honest:
+        xs, ys = zip(*honest)
+        ax.plot(xs, ys, marker="o", markersize=3, label=r"$\kappa=0\%$ (honest)", **HONEST_STYLE)
+    for i, kappa in enumerate(sorted(attacks)):
+        xs, ys = zip(*sorted(attacks[kappa], key=lambda t: t[0]))
+        ax.plot(xs, ys, marker="o", markersize=6, linewidth=1.6, zorder=2,
+                color=ATTACK_COLORS[i % len(ATTACK_COLORS)], label=fr"$\kappa={kappa * 100:g}\%$")
+    ax.set_xlabel(r"checkpoint $i$   ($W_i$ closes claimed segment $i$)")
     ax.set_ylabel(r"$\lambda$  (upper-bound estimate on $\kappa$)")
-    ax.legend(fontsize=8, frameon=False)
-    return _finish(fig, ax, title or f"data-subtraction bound — segment {segment}", summary)
+    ax.set_ylim(bottom=0.0)
+    ax.legend(fontsize=8, frameon=False, title=f"{mode}, p={p:g}")
+    return _finish(fig, ax, title or "data-subtraction bound over training", summary)
 
 
 # ---------------------------------------------------------------------------------------
@@ -648,6 +654,133 @@ def delta_m_histogram_figure(rows: Sequence[dict], *, config: str,
     ax.set_ylabel("density")
     ax.legend(fontsize=8, frameon=False)
     return _finish(fig, ax, title or f"memorization split — {config}", summary)
+
+
+# ---------------------------------------------------------------------------------------
+# 10. the Appendix-B data-order test -- Section 4.3 (phase 4a)
+# ---------------------------------------------------------------------------------------
+
+def data_order_figure(rows: Sequence[dict], *, summary: dict | None = None,
+                      title: str | None = None) -> Figure:
+    """App-B t/n_t against checkpoint, one line per claimed ordering, over the Binom(n_t, 0.5) null.
+
+    For the *true* order each segment's own points memorize at W_i, so t/n_t sits well above 1/2 and
+    clears the null band; a fabricated order (random_perm / cyclic_shift / byte_edit) is unrelated to
+    the weights, so t/n_t falls inside the band -- the signature the data-order test detects. Uses
+    the full-n_t per-checkpoint rows; the shaded band is the two-sided 95% interval of a fair coin.
+    """
+    key = series_key(rows)
+    full = [r for r in rows if not r.get("pooled") and int(r.get("n_t_requested", 0)) == 0
+            and r.get("checkpoint") is not None]
+    if not full:
+        raise ValueError("no per-checkpoint data_order rows (full n_t) to plot")
+
+    fig, ax = plt.subplots(figsize=(8, 4.4), dpi=DPI)
+    for i, label in enumerate(_labels(full, key)):
+        pts = sorted(
+            ((int(r["checkpoint"]), _numeric(r.get("t_over_nt")))
+             for r in full if str(r[key]) == label),
+            key=lambda p: p[0],
+        )
+        if not pts:
+            continue
+        xs, ys = zip(*pts)
+        ax.plot(xs, ys, marker="o", markersize=3, label=label, **_style(label, i))
+
+    # The fair-coin null band, at the representative n_t of the plotted points. Under H0 the
+    # proportion has SE = sqrt(0.25 / n_t); +/-1.96 SE is the 95% interval a fabricated order sits in.
+    n_ts = [int(r["n_t"]) for r in full if r.get("n_t")]
+    n_t = int(np.median(n_ts)) if n_ts else 0
+    xs_all = sorted({int(r["checkpoint"]) for r in full})
+    ax.axhline(0.5, color="#8d99ae", linewidth=1.0, linestyle="--", zorder=1)
+    if n_t > 0 and xs_all:
+        se = float(np.sqrt(0.25 / n_t))
+        ax.fill_between([xs_all[0], xs_all[-1]], 0.5 - 1.96 * se, 0.5 + 1.96 * se,
+                        color="#8d99ae", alpha=0.20, zorder=0,
+                        label=rf"Binom($n_t \approx {n_t}$, 0.5) 95%")
+    ax.set_ylim(0.0, 1.02)
+
+    ax.set_xlabel(r"checkpoint $i$   ($W_i$ closes claimed segment $i$)")
+    ax.set_ylabel(r"$t_i / n_t$   (fraction above the median $\Delta M$)")
+    ax.legend(fontsize=8, frameon=False, ncol=2)
+    return _finish(fig, ax, title or "data-order test (Appendix B)", summary)
+
+
+# ---------------------------------------------------------------------------------------
+# 11. the initialization check -- Section 4.3 / Appendix A step 3 (phase 4b)
+# ---------------------------------------------------------------------------------------
+
+def init_deviation_figure(rows: Sequence[dict], *, summary: dict | None = None,
+                          title: str | None = None) -> Figure:
+    """Init deviation ||W_0 - G_r(s)|| against perturbation magnitude delta, over the atol threshold.
+
+    The Verifier's exact comparison (checks.init_check, Appendix A step 3) rejects when the deviation
+    clears `atol`. The perturbed sweep shows the deviation growing with delta and crossing that line:
+    filled markers where the check catches the spoof, hollow where the perturbation hides under the
+    tolerance. The foreign init sits far above the line (a wholesale-wrong start), and the honest run
+    at deviation zero -- accepted -- is noted rather than plotted, since a log axis cannot place zero.
+    """
+    key = series_key(rows)
+    atols = [_numeric(r.get("atol")) for r in rows]
+    atol = next((a for a in atols if np.isfinite(a) and a > 0), None)
+
+    def _detected(y: float) -> bool:
+        return bool(atol is not None and np.isfinite(y) and y > atol)
+
+    fig, ax = plt.subplots(figsize=(8, 4.4), dpi=DPI)
+
+    perturbed = sorted(
+        ((_numeric(r.get("delta")), _numeric(r.get("max_abs_diff")))
+         for r in rows if str(r.get("kind")) == "perturbed" and _numeric(r.get("delta")) > 0),
+        key=lambda p: p[0],
+    )
+    if perturbed:
+        xs = [d for d, _ in perturbed]
+        ys = [max(y, 1e-300) for _, y in perturbed]      # guard log(0) for a perfectly-zero draw
+        ax.plot(xs, ys, color=ATTACK_COLORS[0], linewidth=1.4, alpha=0.9, zorder=2)
+        for d, y in perturbed:
+            det = _detected(y)
+            ax.plot([d], [max(y, 1e-300)], marker="o", markersize=7, linestyle="none",
+                    color=ATTACK_COLORS[0], markeredgewidth=1.6,
+                    markerfacecolor=(ATTACK_COLORS[0] if det else "none"), zorder=3)
+        ax.set_xscale("log")
+
+    foreign = [_numeric(r.get("max_abs_diff")) for r in rows
+               if str(r.get("kind")) == "foreign_init"]
+    if foreign and np.isfinite(foreign[0]) and foreign[0] > 0:
+        ax.axhline(foreign[0], color=ATTACK_COLORS[2], linestyle=":", linewidth=1.3, zorder=2)
+        ax.annotate("foreign init", xy=(0.995, foreign[0]), xycoords=("axes fraction", "data"),
+                    fontsize=8, color=ATTACK_COLORS[2], va="bottom", ha="right")
+
+    if atol is not None:
+        ax.axhline(atol, color="#606c38", linestyle="--", linewidth=1.3, zorder=4)
+        ax.annotate(f"atol = {atol:.0e}", xy=(0.005, atol), xycoords=("axes fraction", "data"),
+                    fontsize=8, color="#606c38", va="bottom", ha="left")
+
+    ax.set_yscale("log")
+    ax.set_xlabel(r"perturbation magnitude $\delta$   ($W_0' = G_r(s) + \delta\,\mathcal{N}(0,1)$)")
+    ax.set_ylabel(r"$\max\,|W_0' - G_r(s)|$")
+
+    handles = [
+        plt.Line2D([], [], color=ATTACK_COLORS[0], marker="o", markerfacecolor=ATTACK_COLORS[0],
+                   markeredgewidth=1.6, markersize=7, label="perturbed: rejected"),
+        plt.Line2D([], [], color=ATTACK_COLORS[0], marker="o", markerfacecolor="none",
+                   markeredgewidth=1.6, markersize=7, linestyle="none",
+                   label="perturbed: missed (under atol)"),
+    ]
+    if foreign and np.isfinite(foreign[0]) and foreign[0] > 0:
+        handles.append(plt.Line2D([], [], color=ATTACK_COLORS[2], linestyle=":", label="foreign init"))
+    if atol is not None:
+        handles.append(plt.Line2D([], [], color="#606c38", linestyle="--", label="atol (reject above)"))
+    ax.legend(handles, [h.get_label() for h in handles], fontsize=8, frameon=False)
+
+    honest = [_numeric(r.get("max_abs_diff")) for r in rows if str(r.get("kind")) == "honest"]
+    fig = _finish(fig, ax, title or "initialization check (Appendix A step 3)", summary)
+    if honest:
+        ax.annotate(f"honest: max|W₀−G_r(s)| = {honest[0]:.0e}  (accepted)",
+                    xy=(0.5, -0.24), xycoords="axes fraction", fontsize=8,
+                    color="#22333b", ha="center")
+    return fig
 
 
 # ---------------------------------------------------------------------------------------
@@ -817,17 +950,19 @@ def render_directory(results_dir: str | Path, *, only: Iterable[str] | None = No
                 _save(decay_figure(rows, transcript=transcript, summary=summary),
                       f"decay-{transcript}")
 
-    if "lambda_vs_kappa" in wanted:
+    if "lambda_over_checkpoints" in wanted:
         rows = _rows("lambda")
         if rows is None:
-            skipped.append("lambda_vs_kappa: no lambda.csv (phase 3 only)")
+            skipped.append("lambda_over_checkpoints: no lambda.csv (phase 3 only)")
         else:
-            positions = sorted({int(r["segment"]) for r in rows if r.get("attacked")})
-            if not positions:
-                skipped.append("lambda_vs_kappa: lambda.csv has no attacked arms")
-            for seg in positions:
-                _save(lambda_vs_kappa_figure(rows, segment=seg, summary=summary),
-                      f"lambda_vs_kappa-seg{seg}")
+            modes = sorted({str(r["mode"]) for r in rows if str(r["mode"]) != "honest"})
+            ps = sorted({float(r["p"]) for r in rows})
+            if not modes:
+                skipped.append("lambda_over_checkpoints: lambda.csv has no attacked arms")
+            for mode in modes:
+                for p in ps:
+                    _save(lambda_over_checkpoints_figure(rows, mode=mode, p=p, summary=summary),
+                          f"lambda_over_checkpoints-{mode}-p{p:g}")
 
     for kind in ("frac_above_p50", "frac_below_p10"):
         if kind in wanted:
@@ -853,6 +988,20 @@ def render_directory(results_dir: str | Path, *, only: Iterable[str] | None = No
                 _save(delta_m_histogram_figure(rows, config=config, summary=summary),
                       f"delta_m_histogram-{config}")
 
+    if "data_order" in wanted:
+        rows = _rows("data_order")
+        if rows is None:
+            skipped.append("data_order: no data_order.csv (phase 4 only)")
+        else:
+            _save(data_order_figure(rows, summary=summary), "data_order")
+
+    if "init_deviation" in wanted:
+        rows = _rows("init_deviation")
+        if rows is None:
+            skipped.append("init_deviation: no init_deviation.csv (phase 4b only)")
+        else:
+            _save(init_deviation_figure(rows, summary=summary), "init_deviation")
+
     return written, skipped
 
 
@@ -862,8 +1011,9 @@ def render_tier(tier_dir: str | Path, *, only: Iterable[str] | None = None
     tier_dir = Path(tier_dir)
     written: list[Path] = []
     skipped: list[str] = []
-    # Most kinds render from `<kind>.csv`; two read a differently-named table (lambda_vs_kappa <-
-    # lambda.csv, delta_m_histogram <- delta_distribution.csv), so name those explicitly.
+    # Most kinds render from `<kind>.csv`; two read a differently-named table
+    # (lambda_over_checkpoints <- lambda.csv, delta_m_histogram <- delta_distribution.csv), so
+    # name those explicitly.
     known = {f"{kind}.csv" for kind in FIGURE_KINDS} | {"lambda.csv", "delta_distribution.csv"}
     for child in sorted(p for p in tier_dir.iterdir() if p.is_dir() and p.name != paths.FIGURES_DIRNAME):
         present = {f.name for f in child.glob("*.csv")}

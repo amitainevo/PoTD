@@ -28,10 +28,10 @@ from . import constants
 from . import spec as spec_mod
 from . import datapoints as datapoints_mod
 from . import registry
+from . import seeds
 from .metrics import losses as loss_metrics
 from .metrics import weights as weight_metrics
 from .transcript import Transcript
-
 
 @dataclass
 class CheckResult:
@@ -296,6 +296,86 @@ def subtraction_bound_check(
             detail={"p": row["p"], "fbq_segment": row["fbq_segment"], "fbq_val": row["fbq_val"]},
         ))
     return out
+
+
+# ---------------------------------------------------------------------------------------
+# 4.3 / Appendix B: the data-order test (phase 4a)
+# ---------------------------------------------------------------------------------------
+
+def data_order_check(
+    grid, assignment, *, alpha_level: float, n_t: int | None = None,
+) -> list[CheckResult]:
+    """Flag segments whose *claimed* data order does not match the weights (Appendix B).
+
+    For each claimed segment i, the App-B statistic counts how many of the datapoints the claimed
+    order puts in segment i memorize at W_i (dM above the dataset-wide median), and a one-sided
+    binomial test asks whether that beats chance. The *true* order beats it decisively (small
+    p-value); a fabricated order does not. So a segment is flagged when its claim **fails** to beat
+    random -- p_value >= alpha_level -- i.e. the checkpoint does not look like it was produced by
+    the claimed data.
+
+    `assignment` is the claimed order (datapoint id -> claimed segment), supplied by the harness
+    exactly as `prepared.partition` is for the other checks -- it is the Prover's *claim*, derived
+    from the claimed D and s_rand, not `transcript.provenance` (which this check never reads). The
+    grid is computed once on the transcript's weights and regrouped by the claim; no retraining.
+    """
+    from .metrics import data_order
+
+    out: list[CheckResult] = []
+    for row in data_order.order_statistic_rows(grid, assignment, n_t=n_t):
+        if row["pooled"]:
+            continue
+        p = row["p_value"]
+        out.append(CheckResult(
+            name="data_order",
+            segment=row["segment"],
+            flagged=bool(np.isfinite(p) and p >= alpha_level),
+            statistic=float(p),
+            threshold=float(alpha_level),
+            detail={"t": row["t"], "n_t": row["n_t"], "t_over_nt": row["t_over_nt"],
+                    "median_over_D": row["median_over_D"]},
+        ))
+    return out
+
+
+# ---------------------------------------------------------------------------------------
+# 4.3 / Appendix A step 3: the initialization matches the certified seed (phase 4b)
+# ---------------------------------------------------------------------------------------
+
+def init_check(
+    prepared, transcript: Transcript, *,
+    num_segments: int | None = None, atol: float = constants.INIT_ATOL,
+) -> list[CheckResult]:
+    """Appendix A step 3: the claimed W_0 must equal the certified G_r(s).
+
+    Section 4.3 pins W_0 = G_r(s(D, s_rand)); a Prover cannot choose it (Appendix D's hardness
+    argument, cited not re-derived). The Verifier recomputes G_r(s) from the *claimed* dataset seed
+    -- `prepared.seed`, never the manifest's claimed `s` and never `transcript.provenance` -- and
+    compares it to checkpoint 0. An honest init is bit-exact (it is built on CPU then moved to the
+    device), so `atol` is a float-dust guard, not a tuned threshold.
+
+    The init is a whole-transcript property, but the evaluation harness scores per segment, so the
+    same verdict is emitted for every segment 1..m: a spoofed W_0 taints the entire run (there is no
+    honest prefix -- see `evaluation.ground_truth`'s `init_spoof` branch). `max_abs_diff` is the
+    statistic (comparable to `atol`); the L2 distance is recorded alongside for the figure.
+    """
+    adapter = registry.build_model(prepared.spec.model, device="cpu")
+    adapter.init_parameters(seeds.init_generator(prepared.seed))          # W_0 = G_r(s)
+    w0_derived = adapter.flat_param_vector()
+    w0_claimed = transcript.weights_vector(0)
+    max_abs = float((w0_derived - w0_claimed).abs().max()) if w0_derived.numel() else 0.0
+    l2 = weight_metrics.l2_distance(w0_derived, w0_claimed)
+    matches = bool(torch.allclose(w0_derived, w0_claimed, atol=float(atol), rtol=0.0))
+
+    m = num_segments if num_segments is not None else transcript.num_segments
+    detail = {"max_abs_diff": max_abs, "l2_distance": l2, "atol": float(atol)}
+    return [
+        CheckResult(
+            name="init_match", segment=i, flagged=not matches,
+            statistic=max_abs, threshold=float(atol), detail=dict(detail),
+        )
+        for i in range(1, m + 1)
+    ]
 
 
 # ---------------------------------------------------------------------------------------

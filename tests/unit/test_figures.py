@@ -248,21 +248,26 @@ def test_subtitle_is_empty_without_a_summary():
 
 # -- phase 3: subtraction figures --------------------------------------------------------
 
-def test_lambda_vs_kappa_one_line_per_mode_and_p_plus_reference():
+def test_lambda_over_checkpoints_one_line_per_kappa_plus_honest():
     rows = []
+    for seg in range(1, 6):                       # honest run: lambda across all checkpoints
+        for p in (0.1, 0.2):
+            rows.append({"config": "A", "mode": "honest", "p": p, "kappa": 0.0,
+                         "segment": seg, "attacked": False, "lambda": 0.05})
     for mode in ("resample_retained", "fewer_steps"):
         for p in (0.1, 0.2):
-            for kappa, lam in [(0.0, 0.0), (0.5, 0.5), (0.95, 0.9)]:
-                rows.append({"config": f"seg2-{mode}", "mode": mode, "p": p, "kappa": kappa,
-                             "segment": 2, "attacked": True, "lambda": lam})
-    ax = fig_mod.lambda_vs_kappa_figure(rows, segment=2).axes[0]
+            for seg in (1, 3):
+                for kappa, lam in [(0.5, 0.6), (0.95, 0.95)]:
+                    rows.append({"config": f"seg{seg}-{mode}", "mode": mode, "p": p,
+                                 "kappa": kappa, "segment": seg, "attacked": True, "lambda": lam})
+    ax = fig_mod.lambda_over_checkpoints_figure(rows, mode="resample_retained", p=0.1).axes[0]
     labels = [l.get_label() for l in ax.get_lines()]
-    assert sum(1 for x in labels if x.startswith(("resample_retained", "fewer_steps"))) == 4
-    assert sum(1 for x in labels if "lambda" in x or "=" in x and "p=" not in x) >= 1  # λ=κ line
-    curve = next(l for l in ax.get_lines() if l.get_label() == "resample_retained, p=0.1")
-    assert list(curve.get_xdata()) == [0.0, 0.5, 0.95]
-    with pytest.raises(ValueError, match="no lambda rows for attacked segment"):
-        fig_mod.lambda_vs_kappa_figure(rows, segment=99)
+    assert any("honest" in x for x in labels)     # the kappa=0 honest baseline
+    assert sum(1 for x in labels if x.startswith(r"$\kappa=") and "honest" not in x) == 2  # 50%,95%
+    honest_line = next(l for l in ax.get_lines() if "honest" in l.get_label())
+    assert list(honest_line.get_xdata()) == [1, 2, 3, 4, 5]
+    with pytest.raises(ValueError, match="no lambda rows"):   # p absent -> no honest, no attacks
+        fig_mod.lambda_over_checkpoints_figure(rows, mode="resample_retained", p=0.9)
 
 
 def test_quantile_fraction_heatmap_shape_and_bounds():
@@ -295,6 +300,89 @@ def test_delta_m_histogram_overlays_three_populations():
         fig_mod.delta_m_histogram_figure(rows, config="absent")
 
 
+# -- the Appendix-B data-order test (phase 4a) -------------------------------------------
+
+def _data_order_rows():
+    """A true order (A) that sits high and a fabricated order that sits at the coin-flip null."""
+    rows = []
+    for ordering, base in (("A", 0.92), ("random_perm", 0.50)):
+        kind = "honest" if ordering == "A" else "random_perm"
+        for i in range(1, 5):
+            rows.append({"ordering": ordering, "kind": kind, "n_t_requested": 0,
+                         "checkpoint": i, "segment": i, "n_t": 200, "t": int(base * 200),
+                         "t_over_nt": base, "p_value": 0.0 if base > 0.6 else 0.5,
+                         "median_over_D": 0.0, "pooled": False})
+        rows.append({"ordering": ordering, "kind": kind, "n_t_requested": 0, "checkpoint": None,
+                     "segment": None, "n_t": 800, "t": int(base * 800), "t_over_nt": base,
+                     "p_value": 0.0 if base > 0.6 else 0.5, "median_over_D": float("nan"),
+                     "pooled": True})
+    return rows
+
+
+def test_data_order_draws_one_line_per_ordering_and_a_null_band():
+    ax = fig_mod.data_order_figure(_data_order_rows()).axes[0]
+    labels = [ln.get_label() for ln in ax.get_lines()]
+    assert "A" in labels and "random_perm" in labels
+    assert ax.collections, "expected a shaded Binom(n_t, 0.5) null band"
+
+
+def test_data_order_ignores_pooled_and_subsampled_rows():
+    rows = _data_order_rows()
+    # a sub-sampled sweep row must not become its own point on the full-n_t line
+    rows.append({"ordering": "A", "kind": "honest", "n_t_requested": 30, "checkpoint": 1,
+                 "segment": 1, "n_t": 30, "t": 28, "t_over_nt": 0.93, "p_value": 0.0,
+                 "median_over_D": 0.0, "pooled": False})
+    ax = fig_mod.data_order_figure(rows).axes[0]
+    a_line = [ln for ln in ax.get_lines() if ln.get_label() == "A"][0]
+    assert len(a_line.get_xdata()) == 4          # four checkpoints, not the sweep row
+
+
+def test_data_order_render_directory(tmp_path):
+    report.write_rows(tmp_path / "data_order.csv", _data_order_rows())
+    written, _ = fig_mod.render_directory(tmp_path, only=["data_order"])
+    assert {p.name for p in written} == {"data_order.png"}
+
+
+# -- init_deviation (phase 4b) -----------------------------------------------------------
+
+def _init_deviation_rows(atol=1e-6):
+    """Honest at zero, a perturbation sweep crossing atol, and a foreign init far above it."""
+    rows = [{"config": "A", "kind": "honest", "delta": 0.0,
+             "max_abs_diff": 0.0, "l2_distance": 0.0, "atol": atol, "detected": False}]
+    for delta in (1e-8, 1e-7, 1e-6, 1e-5, 1e-4):
+        dev = 4.0 * delta                                   # deviation grows with the perturbation
+        rows.append({"config": f"perturbed-{delta:.0e}", "kind": "perturbed", "delta": delta,
+                     "max_abs_diff": dev, "l2_distance": dev * 100, "atol": atol,
+                     "detected": dev > atol})
+    rows.append({"config": "foreign_init", "kind": "foreign_init", "delta": float("nan"),
+                 "max_abs_diff": 3.0, "l2_distance": 300.0, "atol": atol, "detected": True})
+    return rows
+
+
+def test_init_deviation_draws_the_sweep_and_the_atol_line():
+    ax = fig_mod.init_deviation_figure(_init_deviation_rows(atol=1e-6)).axes[0]
+    assert ax.get_yscale() == "log"
+    # a horizontal reference line sits exactly at atol (reject above it)
+    hlines = [ln for ln in ax.get_lines()
+              if len(set(ln.get_ydata())) == 1 and float(ln.get_ydata()[0]) == 1e-6]
+    assert hlines, "expected an atol reference line at 1e-6"
+
+
+def test_init_deviation_marks_detected_arms_filled_and_missed_hollow():
+    ax = fig_mod.init_deviation_figure(_init_deviation_rows(atol=1e-6)).axes[0]
+    # the swept points are single-marker lines; those above atol are filled, those below are hollow
+    faces = [ln.get_markerfacecolor() for ln in ax.get_lines()
+             if ln.get_linestyle() == "None" and len(ln.get_xdata()) == 1]
+    assert any(f == "none" for f in faces), "a sub-atol perturbation should be drawn hollow (missed)"
+    assert any(f != "none" for f in faces), "a supra-atol perturbation should be drawn filled (caught)"
+
+
+def test_init_deviation_render_directory(tmp_path):
+    report.write_rows(tmp_path / "init_deviation.csv", _init_deviation_rows())
+    written, _ = fig_mod.render_directory(tmp_path, only=["init_deviation"])
+    assert {p.name for p in written} == {"init_deviation.png"}
+
+
 # -- discovery ---------------------------------------------------------------------------
 
 def test_render_directory_reports_what_it_could_not_draw(tmp_path):
@@ -306,7 +394,8 @@ def test_render_directory_reports_what_it_could_not_draw(tmp_path):
     assert all(p.parent.name == "figures" for p in written)
     assert {s.split(":")[0] for s in skipped} == {
         "val_loss", "memorization_matrix", "memorization_over_time", "retraining", "decay",
-        "lambda_vs_kappa", "frac_above_p50", "frac_below_p10", "delta_m_histogram"}
+        "lambda_over_checkpoints", "frac_above_p50", "frac_below_p10", "delta_m_histogram",
+        "data_order", "init_deviation"}
 
 
 def test_render_directory_honours_only(tmp_path):

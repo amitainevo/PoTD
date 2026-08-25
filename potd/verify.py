@@ -36,7 +36,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-import torch
 
 from . import constants, seeds
 from . import checks as checks_mod
@@ -121,13 +120,17 @@ def _check_final_weights(transcript: Transcript, m: int) -> tuple[bool, dict]:
 
 
 def _check_initialization(prepared, transcript: Transcript) -> tuple[bool, object, dict]:
-    """Step 3: W_0 == G_r(s). Also returns the adapter, whose flops_per_token feeds the ledger."""
+    """Step 3: W_0 == G_r(s), delegated to `checks.init_check` (App-A step 3, phase 4b).
+
+    The recompute-and-compare logic and its tolerance (constants.INIT_ATOL) live in one place;
+    `init_check` returns a per-segment verdict but the init is a whole-transcript property, so one
+    result (num_segments=1) carries it. The adapter is still built here because the ledger needs its
+    `flops_per_token`, which `init_check` does not expose.
+    """
+    result = checks_mod.init_check(prepared, transcript, num_segments=1)[0]
+    ok = not result.flagged
     adapter = trainer_mod.build_model(prepared.spec, prepared.seed, device="cpu")
-    w0_derived = adapter.flat_param_vector()
-    w0_claimed = transcript.weights_vector(0)
-    max_abs = float((w0_derived - w0_claimed).abs().max()) if w0_derived.numel() else 0.0
-    ok = bool(torch.allclose(w0_derived, w0_claimed, atol=1e-6, rtol=0.0))
-    return ok, adapter, {"max_abs_diff": max_abs}
+    return ok, adapter, {"max_abs_diff": result.detail["max_abs_diff"]}
 
 
 def _sample_extra_segments(m: int, Q: list[int], sigma: int, seed: bytes) -> list[int]:
