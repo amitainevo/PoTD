@@ -598,12 +598,17 @@ Result CSVs in `results/test/phase5-verify/`: `verify_checks.csv`, `verify_verdi
   `val_loss_monotonicity` check — loss should not rise — catches it (recall 0.33 on that variant),
   but never fires on the shared-init variant, so it does not rescue the val-loss family against the
   real attack.
-- **F10.** Uniform interpolation contradicts the declared LR schedule, leaving a signature: the
-  fabricated displacements are **exactly constant** while the cosine schedule implies they should
-  decay, so displacement-per-LR rises monotonically through the tail (77.8k → 602k) and the final
-  segment crosses the calibrated threshold. LR normalization therefore gives §4.1's weight-change
-  check partial power (1 of 6 segments) against an attack the paper describes as defeating it. A
-  dedicated trend test on displacement-per-LR would likely catch the whole tail (task T16).
+- **F10.** Uniform interpolation contradicts the declared LR schedule, leaving a signature the §4.1
+  weight-change check does **not** use. The fabricated displacements are **exactly constant** — raw
+  ‖W_i − W_{i−1}‖ is pinned at 36.4324 for all 13 tail checkpoints of the m=18 `interp-independent`
+  run — while the cosine schedule implies they should decay, so displacement-per-LR rises
+  **monotonically ~8×** through the tail (71k → 592k). But §4.1 scores a *local* outlier z, which is
+  blind to a smooth monotone trend: at m=18 with the held-out threshold 8.87 it flags **0 of the 9**
+  interpolated segments (max tail z 1.87). Interpolation is caught by **memorization** (F8), not here.
+  A dedicated trend/constancy test — the disp/LR monotone rise, or the raw-displacement constancy
+  directly (which needs no LR normalization) — would catch the whole tail, but that would make the
+  weight-change family **beat an attack the paper explicitly describes as defeating it**, so it stays
+  a documented finding, not a check (**T16 decided document-only, 2026-08-26**).
 - **F11.** **The data-subtraction λ bound depends on the paper's unspecified step convention
   (ambiguity #3).** `resample_retained` holds the declared step count fixed and refills the segment
   by cycling the retained subset, so more subtraction is purely more dropped mass and λ rises cleanly
@@ -708,8 +713,9 @@ rule existed, put to the user on 2026-08-18, and **approved as the primary stati
 val-loss checks score an LR-normalized statistic, their recall and false-positive rates are **not
 directly comparable to Figures 4 and 6**, whose checks score the raw quantity. The raw columns are
 recorded on every run (`displacement`, `val_loss_increment`) so the comparable numbers can be
-produced at any time without retraining. Finding F10 exists only because of D1 and would not
-survive its removal.
+produced at any time without retraining. Finding F10's *displacement-per-LR* framing exists only
+because of D1 and would not survive its removal (the raw-displacement constancy it also rests on
+does survive, being un-normalized).
 
 **Phase 4b adds no deviation.** The step-3 init check is the paper's own recompute-and-compare, so it
 introduces no new rule: `INIT_ATOL` is numerical hygiene (an honest `W_0` is bit-exact; atol only
@@ -850,8 +856,13 @@ paper counterpart, the same standing as D8). Neither goes on the list above.
       (**caveat C13**). Genuinely data-driven λ, α=0.01 cost and 20-seed sweeps are full-scale (G8).
 - [ ] T13. Paper-exact end-to-end run (see cost estimate below).
 
-- [ ] T16. Add a trend test on displacement-per-LR: uniform interpolation makes it rise
-      monotonically (finding F10), which is far more diagnostic than the single flagged segment.
+- [x] T16. **Closed — document-only (decided 2026-08-26).** A trend/constancy test on
+      displacement(-per-LR) would catch the whole interpolated tail (finding F10), but it makes the
+      §4.1 weight-change family beat an attack the paper explicitly describes as defeating it — an
+      unapproved improvement on the paper — and interpolation is already caught by memorization (F8),
+      so the check would change no verdict. Kept as finding F10, not built. (If ever wanted: a
+      held-out-calibrated trend check, off by default with the raw trend already in
+      `displacement.csv`, as a new §5b deviation.)
 - [x] T17. **Done.** Phases 1a/1b now calibrate thresholds on a held-out honest run (1a on run B,
       1b trains its own), so all phases report comparable, out-of-sample false-positive rates — see
       caveat C2. `--no-holdout-calibration` restores the fixed z=4.0 for before/after comparisons.
