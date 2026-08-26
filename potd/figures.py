@@ -46,7 +46,7 @@ from . import report  # noqa: E402
 
 FIGURE_KINDS = ("displacement", "val_loss", "memorization_matrix", "memorization_over_time",
                 "retraining", "decay",
-                "lambda_over_checkpoints", "frac_above_p50", "frac_below_p10", "delta_m_histogram",
+                "lambda_vs_kappa", "frac_above_p50", "frac_below_p10", "delta_m_histogram",
                 "data_order", "init_deviation")
 
 # The memorization figures come in an `M` and a `ΔM` flavour, but only ΔM is auto-rendered:
@@ -527,44 +527,44 @@ def decay_figure(rows: Sequence[dict], *, transcript: str | None = None,
 # 7. the data-subtraction lambda bound -- Figure 7 (phase 3)
 # ---------------------------------------------------------------------------------------
 
-def lambda_over_checkpoints_figure(rows: Sequence[dict], *, mode: str, p: float,
-                                   summary: dict | None = None, title: str | None = None) -> Figure:
-    """lambda against checkpoint index, one line per subtraction rate kappa -- the paper's Figure 7.
+def lambda_vs_kappa_figure(rows: Sequence[dict], *, segment: int,
+                           summary: dict | None = None, title: str | None = None) -> Figure:
+    """lambda against the subtraction rate kappa at one attacked segment, one line per (mode, p).
 
-    x = checkpoint i (W_i closes claimed segment i); y = lambda(Pi_i, p, W_i). The honest kappa=0
-    run traces a tight bound near 0 across every checkpoint; each kappa>0 attack rises above it at
-    the segment(s) it secretly subtracted from -- a higher kappa giving a looser (higher) bound.
-    Faceted by step-convention `mode` and quantile `p` (both reported: ambiguity #3 / finding F11).
+    The paper's Figure 7: lambda is a tight bound (near 0, near the dashed lambda=kappa line) for the
+    honest kappa=0 point and rises -- providing no bound -- as kappa grows. x = kappa, y = lambda, at
+    the segment's own closing checkpoint W_i (where the subtraction bound is defined). A "lambda over
+    checkpoints" trajectory was tried and rejected: lambda is built on dM, a change-across-boundary
+    increment, so tracking a fixed segment forward measures forgetting (even the honest line diverges),
+    not the bound -- see docs/PROGRESS.md finding F11.
     """
-    p = float(p)
-    honest = sorted(((int(r["segment"]), _numeric(r.get("lambda")))
-                     for r in rows
-                     if str(r["mode"]) == "honest" and abs(float(r["p"]) - p) < 1e-9),
-                    key=lambda t: t[0])
-    attacks: dict[float, list[tuple[int, float]]] = {}
-    for r in rows:
-        if str(r["mode"]) != mode or abs(float(r["p"]) - p) >= 1e-9:
-            continue
-        kappa = float(r["kappa"])
-        if kappa <= 0.0:          # kappa=0 controls coincide with the honest trace
-            continue
-        attacks.setdefault(kappa, []).append((int(r["segment"]), _numeric(r.get("lambda"))))
-    if not honest and not attacks:
-        raise ValueError(f"no lambda rows for mode {mode!r}, p={p:g}")
-
+    arms = [r for r in rows if r.get("attacked") and int(r["segment"]) == segment]
+    if not arms:
+        raise ValueError(f"no lambda rows for attacked segment {segment}")
     fig, ax = plt.subplots(figsize=(7, 4.4), dpi=DPI)
-    if honest:
-        xs, ys = zip(*honest)
-        ax.plot(xs, ys, marker="o", markersize=3, label=r"$\kappa=0\%$ (honest)", **HONEST_STYLE)
-    for i, kappa in enumerate(sorted(attacks)):
-        xs, ys = zip(*sorted(attacks[kappa], key=lambda t: t[0]))
-        ax.plot(xs, ys, marker="o", markersize=6, linewidth=1.6, zorder=2,
-                color=ATTACK_COLORS[i % len(ATTACK_COLORS)], label=fr"$\kappa={kappa * 100:g}\%$")
-    ax.set_xlabel(r"checkpoint $i$   ($W_i$ closes claimed segment $i$)")
+
+    pairs: list[tuple[str, float]] = []
+    for r in arms:
+        pair = (str(r["mode"]), float(r["p"]))
+        if pair not in pairs:
+            pairs.append(pair)
+    for i, (mode, p) in enumerate(sorted(pairs)):
+        pts = sorted(((float(r["kappa"]), _numeric(r.get("lambda")))
+                      for r in arms if str(r["mode"]) == mode and float(r["p"]) == p),
+                     key=lambda t: t[0])
+        if not pts:
+            continue
+        xs, ys = zip(*pts)
+        ax.plot(xs, ys, marker="o", markersize=4, label=f"{mode}, p={p:g}",
+                color=ATTACK_COLORS[i % len(ATTACK_COLORS)], linewidth=1.6, zorder=2)
+
+    hi = max(float(r["kappa"]) for r in arms)
+    ax.plot([0.0, hi], [0.0, hi], linestyle="--", color="#8d99ae", linewidth=1.0, zorder=1,
+            label=r"$\lambda=\kappa$ (tight bound)")
+    ax.set_xlabel(r"subtraction rate $\kappa$")
     ax.set_ylabel(r"$\lambda$  (upper-bound estimate on $\kappa$)")
-    ax.set_ylim(bottom=0.0)
-    ax.legend(fontsize=8, frameon=False, title=f"{mode}, p={p:g}")
-    return _finish(fig, ax, title or "data-subtraction bound over training", summary)
+    ax.legend(fontsize=8, frameon=False)
+    return _finish(fig, ax, title or f"data-subtraction bound — segment {segment}", summary)
 
 
 # ---------------------------------------------------------------------------------------
@@ -950,19 +950,17 @@ def render_directory(results_dir: str | Path, *, only: Iterable[str] | None = No
                 _save(decay_figure(rows, transcript=transcript, summary=summary),
                       f"decay-{transcript}")
 
-    if "lambda_over_checkpoints" in wanted:
+    if "lambda_vs_kappa" in wanted:
         rows = _rows("lambda")
         if rows is None:
-            skipped.append("lambda_over_checkpoints: no lambda.csv (phase 3 only)")
+            skipped.append("lambda_vs_kappa: no lambda.csv (phase 3 only)")
         else:
-            modes = sorted({str(r["mode"]) for r in rows if str(r["mode"]) != "honest"})
-            ps = sorted({float(r["p"]) for r in rows})
-            if not modes:
-                skipped.append("lambda_over_checkpoints: lambda.csv has no attacked arms")
-            for mode in modes:
-                for p in ps:
-                    _save(lambda_over_checkpoints_figure(rows, mode=mode, p=p, summary=summary),
-                          f"lambda_over_checkpoints-{mode}-p{p:g}")
+            positions = sorted({int(r["segment"]) for r in rows if r.get("attacked")})
+            if not positions:
+                skipped.append("lambda_vs_kappa: lambda.csv has no attacked arms")
+            for seg in positions:
+                _save(lambda_vs_kappa_figure(rows, segment=seg, summary=summary),
+                      f"lambda_vs_kappa-seg{seg}")
 
     for kind in ("frac_above_p50", "frac_below_p10"):
         if kind in wanted:
@@ -1012,7 +1010,7 @@ def render_tier(tier_dir: str | Path, *, only: Iterable[str] | None = None
     written: list[Path] = []
     skipped: list[str] = []
     # Most kinds render from `<kind>.csv`; two read a differently-named table
-    # (lambda_over_checkpoints <- lambda.csv, delta_m_histogram <- delta_distribution.csv), so
+    # (lambda_vs_kappa <- lambda.csv, delta_m_histogram <- delta_distribution.csv), so
     # name those explicitly.
     known = {f"{kind}.csv" for kind in FIGURE_KINDS} | {"lambda.csv", "delta_distribution.csv"}
     for child in sorted(p for p in tier_dir.iterdir() if p.is_dir() and p.name != paths.FIGURES_DIRNAME):

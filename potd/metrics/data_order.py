@@ -32,27 +32,13 @@ from __future__ import annotations
 import numpy as np
 from scipy.stats import binomtest
 
+from ..constants import N_T_DEFAULT, ORDER_TEST_C
 from .memorization import VAL_OWNER, LossGrid
 
-# --------------------------------------------------------------------------------------------------
-# PROVISIONAL constants. Their home is `potd/constants.py`, which is held by another session's lock
-# (9d6c6b66) at the time phase 4a is being built; they are staged here and moved to constants.py
-# when that lock releases (same pattern phase 5 used for INFERENCE_FLOP_FRACTION). See whiteboard.md.
-REORDER_KINDS = ("random_perm", "cyclic_shift", "byte_edit")
-# The null success probability of Binomial(n_t, c): a coin flip, since above/below the median is
-# 50/50 for data unrelated to the weights (Appendix B).
-ORDER_TEST_C = 0.5
-# Significance level of the one-sided binomial test used by the `data_order` check. A claimed
-# ordering whose per-segment p-value does not clear this fails to beat random -> the segment is
-# flagged (its weights do not match the claimed data). The paper gives no numeric cut-off; 0.05 is
-# the conventional level, reported alongside the raw t/n_t and p-value so the bound is always visible.
-ORDER_TEST_ALPHA = 0.05
-# Default number of grid points per candidate segment for the test. None -> use every sampled point
-# the candidate ordering assigns to the segment (the most powerful choice; with alpha = 1 that is
-# the whole segment). A smaller n_t sub-samples the grid to show power growing with n_t (App B).
-N_T_DEFAULT = None
-# A small n_t sweep the experiment reports so the figure can show detection power vs n_t.
-N_T_SWEEP = (10, 30, 60, 120)
+# The test's parameters (ORDER_TEST_C, N_T_DEFAULT) and the attack's arms / n_t sweep / flag level
+# (REORDER_KINDS, N_T_SWEEP, ORDER_TEST_ALPHA) all live in potd/constants.py -- named once. This
+# module imports only the two it uses as its own defaults; the rest are read from constants directly
+# by attacks/reorder.py, experiments/reorder.py and checks.data_order_check's callers.
 
 
 # --------------------------------------------------------------------------------------------------

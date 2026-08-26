@@ -33,8 +33,8 @@ import numpy as np
 
 from .. import datapoints as datapoints_mod
 from .. import seeds
+from ..constants import REORDER_KINDS
 from ..metrics import data_order
-from ..metrics.data_order import REORDER_KINDS
 from ..transcript import Transcript
 
 _RANDOM_TAG = b"attack/reorder/random_perm"

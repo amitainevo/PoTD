@@ -63,7 +63,7 @@ class ReorderConfig:
         return self.kind
 
 
-def default_configs(kinds=data_order.REORDER_KINDS, *, shift: int = 1) -> list[ReorderConfig]:
+def default_configs(kinds=constants.REORDER_KINDS, *, shift: int = 1) -> list[ReorderConfig]:
     return [ReorderConfig(kind=k, shift=shift) for k in kinds]
 
 
@@ -77,12 +77,12 @@ def run(
     spec,
     workdir: str | Path,
     *,
-    kinds: tuple[str, ...] = data_order.REORDER_KINDS,
+    kinds: tuple[str, ...] = constants.REORDER_KINDS,
     shift: int = 1,
     alpha: float | None = None,
     n_t: int | None = None,
-    n_t_sweep: tuple[int, ...] = data_order.N_T_SWEEP,
-    alpha_level: float = data_order.ORDER_TEST_ALPHA,
+    n_t_sweep: tuple[int, ...] = constants.N_T_SWEEP,
+    alpha_level: float = constants.ORDER_TEST_ALPHA,
     z_threshold: float = constants.Z_THRESHOLD,
     calibrate_on_holdout: bool = True,
     threshold_margin: float = constants.THRESHOLD_MARGIN,

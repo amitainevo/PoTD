@@ -6,10 +6,10 @@ qualitative direction, never a figure value, and the cost claim makes no compari
 1.3% (at test scale alpha = 1.0, so the measured fraction is far larger; the number is reported as
 the actual compute the Verifier demanded).
 
-C19-C21 (rejecting interpolation / subtraction / addition transcripts, and matching each to its
-attributed step) are the natural next step and are left as explicit follow-ups: they need those
-attack transcripts built independently, and the self-contained demo here covers accept + glue-reject
-end to end, which is what exercises steps 1-7 and the cost ledger.
+C17/C18/C22 cover accept + glue-reject and the A.1 cost ledger on the self-contained demo; C19-C21
+build one attack transcript each (interpolation / subtraction / addition) and assert the Appendix-A
+step the paper credits with catching it fires; C23 pins step 4b (the Appendix-B data-order test),
+now wired live into the orchestrator, on the demo's honest and glued transcripts.
 """
 
 from __future__ import annotations
@@ -96,8 +96,8 @@ def test_union_detection_matches_ground_truth(demo):
 def test_c22_cost_accounting_present_and_consistent(demo):
     """Appendix A.1: the Verifier's compute is measured, broken down by step, and reported as a %.
 
-    No comparison to 1.3% -- only internal consistency (per-step FLOPs sum to the total) and that the
-    4b skeleton contributed nothing.
+    No comparison to 1.3% -- only internal consistency (per-step FLOPs sum to the total) and that
+    step 4b, now wired live, is charged for its own grid rather than skipped.
     """
     for cfg in (constants.HONEST_RUN, constants.GLUED_RUN):
         cost = demo["reports"][cfg].cost
@@ -107,9 +107,9 @@ def test_c22_cost_accounting_present_and_consistent(demo):
         assert rows["TOTAL"]["flops"] == pytest.approx(step_flops)
         assert cost.verifier_flops > 0 and cost.prover_flops > 0 and cost.verifier_pct > 0
         assert cost.hash_count > 0
-        # 4b is a skeleton -- it must not be charged any compute.
-        assert "4b" not in cost.inference_passes and "4b" not in cost.training_passes
-    assert demo["summary"]["steps_skipped"] == ["4b"]
+        # 4b is now a live inference step -- it must be charged its own forward passes.
+        assert cost.inference_passes.get("4b", 0) > 0
+    assert demo["summary"]["steps_skipped"] == []
 
 
 def test_rejected_run_pays_more_for_retraining(demo):
@@ -123,6 +123,40 @@ def test_rejected_run_pays_more_for_retraining(demo):
     glued = demo["reports"][constants.GLUED_RUN]
     assert len(glued.Q) > len(honest.Q)
     assert glued.cost.training_passes.get("6", 0) > honest.cost.training_passes.get("6", 0)
+
+
+# -- C23 --------------------------------------------------------------------------------
+
+def test_c23_data_order_step_runs_and_is_faithful(demo):
+    """C23 / Appendix B (step 4b): the wired-in data-order test accepts the honest order and
+    independently flags the glued tail.
+
+    The honest transcript claims its own order, so every segment's points memorise at their closing
+    checkpoint and none is flagged (0 false positives -- the phase-4a honest control). The glued
+    transcript claims run A's order but carries run B's weights past the splice, so the App-B
+    binomial test fails on the spliced segments: step 4b is a second, independent detector of the
+    reorder the splice induces, on top of the weight-change / memorization break. We assert only that
+    it fires *somewhere* on the spliced tail and *nowhere* on the honest prefix -- a single spliced
+    segment may slip by chance (finding F13), which the union verdict absorbs.
+    """
+    honest = demo["reports"][constants.HONEST_RUN]
+    glued = demo["reports"][constants.GLUED_RUN]
+
+    def _data_order(rep):
+        return [r for r in rep.results if r.name == "data_order"]
+
+    honest_do = _data_order(honest)
+    assert honest_do, "step 4b did not run on the honest transcript"
+    assert all(r.segment is not None for r in honest_do)      # real per-segment rows, not the sentinel
+    assert not any(r.flagged for r in honest_do), \
+        f"data_order false-positive on the honest order: {[r.segment for r in honest_do if r.flagged]}"
+
+    m = demo["summary"]["num_segments"]
+    glue_after = demo["summary"]["glue_after"]
+    spliced = set(range(glue_after + 1, m + 1))
+    flagged = {r.segment for r in _data_order(glued) if r.flagged}
+    assert flagged, "data_order flagged nothing on the glued transcript"
+    assert flagged <= spliced, f"data_order flagged an unspliced segment: {sorted(flagged - spliced)}"
 
 
 # -- C19-C21: the combined Verifier rejects every attack, each via its attributed step ---

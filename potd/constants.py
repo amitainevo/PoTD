@@ -69,7 +69,8 @@ HONEST_LABELS = (HONEST_RUN, "honest", "HONEST")
 
 # --- experiment -> phase directory ----------------------------------------------------
 PHASE_OF = {"glue": "phase1a", "addition": "phase1b", "memorization": "phase2",
-            "subtraction": "phase3", "init_spoof": "phase4b", "verify": "phase5"}
+            "subtraction": "phase3", "reorder": "phase4", "init_spoof": "phase4b",
+            "verify": "phase5"}
 
 # --- Appendix A.1 compute accounting (phase 5) ----------------------------------------
 # The Verifier's cost is measured in FLOPs against the model's own per-token FLOP count
@@ -120,6 +121,29 @@ LAMBDA_THRESHOLD = 0.5
 # lambda is ~0 -- analogous to EPSILON_FLOOR -- not a detection knob. Deviation D9 (docs/PROGRESS.md
 # §5b): the paper gives no numeric lambda cut-off, so the calibration rule (margin, floor) is ours.
 LAMBDA_FLOOR = 0.1
+
+# --- Section 4.3 data-order test + reorder/substitution attack (phase 4a) -------------
+# The reorder attack fabricates the claimed data order; these name its arms and the Appendix-B
+# test's knobs. `random_perm` globally shuffles, `cyclic_shift` rotates the segments, `byte_edit`
+# flips one byte of one datapoint (the Section-4.3 avalanche case). See attacks/reorder.py.
+REORDER_KINDS = ("random_perm", "cyclic_shift", "byte_edit")
+# The null success probability of Binomial(n_t, c): a coin flip, since above/below the dataset-wide
+# median is 50/50 for data unrelated to the weights (Appendix B). Not a tunable -- it is what the
+# null *is*.
+ORDER_TEST_C = 0.5
+# Significance level of the one-sided binomial `data_order` check (checks.data_order_check). A
+# claimed ordering whose per-segment p-value does not clear this fails to beat random -> the segment
+# is flagged (its weights do not match the claimed order). The paper prescribes the test but gives
+# no cut-off; 0.05 is the conventional level, reported alongside the raw t/n_t and p-value so the
+# statistic is always visible. Deviation D10 (docs/PROGRESS.md §5b): the level and the one-sided
+# direction are ours, provisional -> task G7 (level + m-segment multiplicity).
+ORDER_TEST_ALPHA = 0.05
+# Default number of grid points per candidate segment for the test. None -> use every sampled point
+# the candidate ordering assigns to the segment (the most powerful choice; with alpha = 1 that is
+# the whole segment). A smaller n_t sub-samples the grid to show power growing with n_t (App B).
+N_T_DEFAULT = None
+# A small n_t sweep the experiment reports so the figure can show detection power vs n_t.
+N_T_SWEEP = (10, 30, 60, 120)
 
 # --- Section 4.3 initialization spoofing + Appendix-A step 3 init check (phase 4b) ----
 # W_0 = G_r(s) is built on CPU then moved to the device, so an honest initialization is bit-exact;

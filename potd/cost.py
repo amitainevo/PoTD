@@ -30,7 +30,7 @@ from .constants import INFERENCE_FLOP_FRACTION
 
 # The protocol-step labels the ledger buckets cost under, matching Appendix A's numbering.
 STEP_MEMORIZATION = "4a"        # inference: the memorization grid (also feeds 4c, no extra passes)
-STEP_DATA_ORDER = "4b"          # inference: App-B ordering test (skeleton until phase 4)
+STEP_DATA_ORDER = "4b"          # inference: App-B ordering test (its own alpha-sample-of-D grid)
 STEP_VAL_LOSS = "4d"            # inference: the validation-loss trajectory
 STEP_DISPLACEMENT = "4e"        # weight norms only -- no forward pass, no FLOPs counted
 STEP_RETRAINING = "6"           # training: re-execute each segment in Q

@@ -14,7 +14,7 @@ The seven steps (`docs/paper/06-combined-protocol.md`):
   1. final weights          the checkpoint sequence terminates at W_m = W*, and hashes clean
   2. recompute              s(D, s_rand) -> Pi = G_p(s), D_v  (via trainer.prepare)
   3. verify init            W_0 = G_r(s)
-  4. flag suspicious Q      4a memorization, 4b data-order (skeleton), 4c lambda bound,
+  4. flag suspicious Q      4a memorization, 4b data-order, 4c lambda bound,
                             4d val-loss continuity, 4e weight displacement
   5. sample sigma segments  add sigma random segments to Q, to catch a thin systematic deviation
   6. retrain Q              W_hat_i = R(W_{i-1}, Pi_i, c; M); Eq. 1 error vs epsilon
@@ -22,13 +22,17 @@ The seven steps (`docs/paper/06-combined-protocol.md`):
 
 What is and is not built:
 
-  * 4a/4c/4d/4e and steps 1/2/3/5/6/7 are wired live from existing code.
+  * 4a/4b/4c/4d/4e and steps 1/2/3/5/6/7 are wired live from existing code.
   * 4a is computed *independently* over the +-beta window Appendix A step 4a prescribes (one small
     per-segment grid), not the standalone memorization experiment's full (m+1)-checkpoint matrix.
     So the compute the Verifier is charged for is only what it itself does.
-  * 4b (the Appendix-B data-order binomial test) is a phase-4 deliverable and is a **skeleton**
-    here: `data_order_check` returns a not-run sentinel, is listed in `steps_skipped`, and adds
-    nothing to Q or to the cost ledger. The protocol runs end to end without it.
+  * 4b (the Appendix-B data-order binomial test) delegates to the phase-4a machinery
+    (`checks.data_order_check` on a grid regrouped by the *claimed* order). It needs the median of
+    dM over the whole claimed D at each closing checkpoint, which the minimal +-beta 4a grids do not
+    cover, so it computes its own honest LossGrid over an alpha-sample of D at every checkpoint and
+    charges those forward passes to step 4b. It is enabled by `run_4b` (the phase-5 experiment turns
+    it on; a narrow re-verification aimed at another step can leave it off, when it is listed in
+    `steps_skipped` and adds nothing to Q or the ledger).
 """
 
 from __future__ import annotations
@@ -43,10 +47,11 @@ from . import trainer as trainer_mod
 from . import cost as cost_mod
 from .checks import CheckResult
 from .cost import ComputeLedger
+from .metrics import data_order
 from .metrics import memorization as mem
 from .transcript import Transcript
 
-DATA_ORDER_CHECK = "data_order"  # step 4b, skeleton
+DATA_ORDER_CHECK = "data_order"  # step 4b (Appendix B), wired to the phase-4a test
 
 
 # ---------------------------------------------------------------------------------------
@@ -176,30 +181,42 @@ def windowed_memorization_results(
     return results
 
 
-def data_order_check(grid, prepared, *, n_t: int | None = None,
-                     alpha_level: float = 0.05, run: bool = False) -> list[CheckResult]:
-    """Step 4b -- the Appendix-B data-order test. **Skeleton (phase 4).**
+def data_order_results(
+    transcript: Transcript, prepared, *, alpha: float, device: str,
+    n_t: int | None = None, alpha_level: float = constants.ORDER_TEST_ALPHA,
+    ledger: ComputeLedger | None = None, run: bool = False,
+) -> list[CheckResult]:
+    """Step 4b -- the Appendix-B data-order test (Section 4.3), via the phase-4a machinery.
 
-    When implemented (phase 4), this computes, per segment i at W_i:
+    For each claimed segment i at its closing checkpoint W_i,
 
-        z      = median_{d in D} dM(d, W_i)                       (estimated by sampling)
-        t(Pi?) = sum_{d_j ~ Pi?, j=1..n_t} 1( dM(d_j, W_i) > z )
+        z      = median_{d in D} dM(d, W_i)
+        t(Pi?) = #{ d_j in Pi?_i : dM(d_j, W_i) > z }            ~ Binom(n_t, c) under H0
 
-    and flags i when a one-sided binomial test (`scipy.stats.binomtest`, c = 0.5) rejects the null
-    that Pi? is unrelated to W_i. See `docs/paper/05-init-and-data-order.md`. The attacks it catches
-    (reorder, substitution) are also phase 4 and have no transcripts yet.
+    and a segment is flagged when a one-sided binomial test *fails* to beat that null (its claimed
+    points did not memorise -- p >= `alpha_level`, deviation D10). The reference `assignment` is the
+    *claimed* order (`prepared.partition`, derived from the claimed D and s_rand), never
+    `transcript.provenance`.
 
-    Until then it is inert: with `run=False` it returns a single not-run sentinel (flagged=False,
-    segment=None), so the orchestrator can list it in `steps_skipped` and Q is unaffected.
+    `run=False` returns a single not-run sentinel (flagged=False, segment=None), so a re-verification
+    aimed at a different step can list 4b in `steps_skipped` and leave Q untouched. `run=True`
+    computes one honest LossGrid over an alpha-sample of D at every checkpoint (dM is
+    ordering-independent, so no retraining and no per-order grid -- `metrics/data_order.py`), regroups
+    it by the claim, and charges the grid's forward passes to step 4b. The minimal +-beta 4a grids
+    cover only Pi_i and D_v, not all of D, so 4b cannot reuse them and pays for its own grid.
     """
     if not run:
         return [CheckResult(
             name=DATA_ORDER_CHECK, segment=None, flagged=False,
             statistic=float("nan"), threshold=float("nan"),
-            detail={"status": "skeleton", "step": "4b",
-                    "todo": "App-B binomial data-order test, phase 4"},
+            detail={"status": "skipped", "step": "4b"},
         )]
-    raise NotImplementedError("data_order_check (step 4b) is a phase-4 deliverable")
+    grid = mem.evaluate(transcript, prepared, alpha=alpha, device=device)
+    if ledger is not None:
+        ledger.add_inference(cost_mod.STEP_DATA_ORDER, int(grid.datapoints.size),
+                             checkpoints=int(grid.checkpoints.size))
+    assignment = data_order.assignment_from_partition(prepared.partition)
+    return checks_mod.data_order_check(grid, assignment, alpha_level=alpha_level, n_t=n_t)
 
 
 # ---------------------------------------------------------------------------------------
@@ -215,6 +232,7 @@ def verify(
     sigma: int | None = None,
     alpha: float | None = None,
     p: float | None = None,
+    n_t: int | None = None,
     replicates: tuple[int, ...] = (0,),
     device: str | None = None,
     run_4b: bool = False,
@@ -235,6 +253,7 @@ def verify(
     device = device or spec.train.device
     p = (spec.protocol.p_quantiles[0] if spec.protocol.p_quantiles else constants.SUBTRACTION_P) \
         if p is None else p
+    n_t = spec.protocol.n_t if n_t is None else n_t
     if epsilon is None:
         epsilon = spec.protocol.epsilon if spec.protocol.epsilon is not None else constants.EPSILON_FLOOR
 
@@ -272,8 +291,11 @@ def verify(
     ))
     steps_run.extend(["4a", "4c"])
 
-    # -- step 4b: data-order test (skeleton) ----------------------------------------------
-    results.extend(data_order_check(None, prepared, run=run_4b))
+    # -- step 4b: data-order test (Appendix B / Section 4.3, phase-4a machinery) -----------
+    results.extend(data_order_results(
+        transcript, prepared, alpha=alpha, device=device, n_t=n_t,
+        ledger=ledger, run=run_4b,
+    ))
     (steps_run if run_4b else steps_skipped).append("4b")
 
     # -- step 4d + 4e: validation-loss continuity and weight displacement -----------------

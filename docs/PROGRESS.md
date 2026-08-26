@@ -48,7 +48,16 @@
 > Nothing may be added to that list without asking first. A deviation makes our numbers
 > non-comparable to the paper's, which is the whole point of the exercise.
 
-Last updated: 2026-08-25 — **Phase 4b done: the §4.3 fixed-initialization pin vs the init-spoofing
+Last updated: 2026-08-26 — **Phase 5 step 4b wired live: the Appendix-B data-order test is no longer
+a skeleton in the combined protocol.** `verify.data_order_results` computes the Verifier's own
+α-sample-of-D LossGrid, regroups it by the *claimed* order (never provenance), and delegates to the
+phase-4a `checks.data_order_check`; the phase-5 demo enables it (`run_4b`) and the ledger charges its
+own forward passes to step 4b. Honest **accepted**, data-order 0 FP; glued **rejected** with
+`data_order` independently flagging 7/9 spliced segments (F13 slip on 2). Cost rises to
+**≈ 1033 % / 1083 %** at α=1.0 (4b's full grid is ≈ 669 %, the largest single term; was ≈ 365 % / 415 %
+with 4b skipped). 9 verify claim tests now (new **C23**), 303 unit+smoke unchanged, all green. This is
+the last open test-tier piece; the reduced/paper GPU runs remain deferred (`docs/FULL-SCALE.md`).
+— Earlier: **Phase 4b done: the §4.3 fixed-initialization pin vs the init-spoofing
 attack** (T11, 4b). The Verifier recomputes `W_0 = G_r(s)` and rejects any claimed init that differs
 (Appendix A step 3, `checks.init_check`; App-D hardness cited); the attack keeps the honest tail and
 only fakes checkpoint 0. Honest **accepted** (0 FP); a δ-sweep is caught exactly when max|Δ| exceeds
@@ -66,7 +75,7 @@ while `random_perm` / `cyclic_shift` / `byte_edit` all sit on the Binom(n_t, ½)
 0.47–0.95). `data_order` recall 0.981, **0 false positives**; all three attacks **rejected**, honest
 **accepted**. The §4.1 weight/loss checks are blind to reorder (recall 0, finding F13) — the App-B
 test is the sole detector. One byte suffices (`byte_edit` ≈ a global shuffle: §4.3 avalanche). New
-finding F13, deviation D10 (α=0.05 flag level, approved 2026-08-24), 8 claim tests + 33 unit.
+finding F13, deviation D10 (α=0.05 flag level, approved 2026-08-25), 8 claim tests + 33 unit.
 — Earlier: **Phase 3 done: the §4.2 λ upper bound
 vs data subtraction** (T10 + T9).
 24-arm sweep at m=18: honest and every κ=0 control accepted, all 18 κ>0 arms rejected (0 FN, 0 FP);
@@ -106,10 +115,10 @@ old m=8 timing. **Phase 3 adds 10 claim tests** (~9 min: it trains runs A+B at m
 full loss grids). **Phase 4a adds 8 claim tests** (~3.5 min: it trains runs A+B at m=18 and computes
 one loss grid — no retraining, since the reorder attack keeps the honest weights). **Phase 4b adds 7
 claim tests** (~4 s: base m=4 — the init check reads only checkpoint 0, so there is no F6
-long-segment constraint and no retraining). **Phase 5 adds 8
-verify claim tests** (~9 min: it trains A+B, builds the glue attack plus one transcript per other
+long-segment constraint and no retraining). **Phase 5 adds 9
+verify claim tests** (~13 min: it trains A+B, builds the glue attack plus one transcript per other
 attack, and runs the full seven-step Verifier on each — C17/C18 accept+glue-reject, C19–C21 the other
-attacks, C22 the cost ledger; **0 skipped**, all green). **5 phase-1b claim tests are intentionally
+attacks, C22 the cost ledger, C23 the now-live step-4b data-order test; **0 skipped**, all green). **5 phase-1b claim tests are intentionally
 red** (see §4.0: C1 follow-ups deferred to G7); **phases 2, 3, 4a, 4b and 5 are fully green**; nothing
 else fails.
 
@@ -384,9 +393,9 @@ negatives, 0 false positives.** λ vs κ at the middle segment (p=0.1), `FBQ(D_v
   phase 1b catches addition with the §4.1 tools instead. Tested on the 60-step config, not the
   20-step phase-1b transcripts (whose diagonal is broken by F6).
 
-Figures: `lambda_over_checkpoints` (Fig 7, one per (mode, p)), `frac_above_p50` (F.2), `frac_below_p10` (F.3),
-`delta_m_histogram` (F.4) ×19, plus the F.1 honest-diagonal reference — 28 in
-`results/test/phase3-subtraction/figures/`.
+Figures: `lambda_vs_kappa` (Fig 7, one per attacked segment — λ vs κ, dashed λ=κ tight-bound line),
+`frac_above_p50` (F.2), `frac_below_p10` (F.3), `delta_m_histogram` (F.4) ×19, plus the F.1
+honest-diagonal reference — 28 in `results/test/phase3-subtraction/figures/`.
 
 ### Phase 4a — reorder / substitution and the App-B data-order test (m=18, 60 steps/segment, warmup = 1 segment)
 
@@ -437,11 +446,11 @@ anywhere**. ε is n/a (no re-execution in 4a; the data-order test is inference-o
   (p 0.023 < 0.05 → significant → not flagged), a by-chance memorization coincidence at that one
   checkpoint — analogous to phase 2's single-checkpoint interpolation slip (C11 / F12). The union
   still rejects (17 other segments flagged), so no verdict moves.
-- **Threshold note — proposed deviation D10, awaiting approval.** Turning each segment's binomial
+- **Threshold note — deviation D10, approved 2026-08-25 (§5b).** Turning each segment's binomial
   p-value into the union flag needs a significance level; the paper prescribes the *test* but gives no
-  cutoff, so α = 0.05 is our rule — the same forced-by-a-gap situation as D3 (outlier margin) and D9
-  (λ cutoff). The raw t/n_t and p-value sit in `data_order.csv` regardless, so the flag is one number
-  away from any other level. **Not added to §5b pending sign-off.**
+  cutoff, so α = 0.05 (one-sided) is our rule — the same forced-by-a-gap situation as D3 (outlier margin)
+  and D9 (λ cutoff). The raw t/n_t and p-value sit in `data_order.csv` regardless, so the flag is one
+  number away from any other level. On the §5b list, provisional → G7 (level + m-segment multiplicity).
 
 Figures: `data_order` (t/n_t vs checkpoint, one line per ordering, over the Binom(n_t, ½) null band)
 — 1 in `results/test/phase4-reorder/figures/`. `results/test/phase4-reorder/` also holds
@@ -500,17 +509,23 @@ directory also holds `init_deviation.csv`, `checks.csv`, `confusion*.csv`, `unio
 Phase 5 runs the whole Verifier — Appendix A steps 1–7 plus the A.1 compute ledger — on its own
 self-contained transcripts (a fresh honest run A, a held-out run B differing only in `s_rand`, and
 one glue attack it builds itself); it never re-runs another phase's experiment. Step 3 recomputes the
-init `G_r(s)`; 4a/4c are the §4.2 memorization diagonal and λ bound; 4b is the §4.3 data-order test
-(a skeleton here — listed in `steps_skipped`, charged no compute); 4d/4e are the §4.1 val-loss and
-weight-change checks; step 5 adds σ=2 random segments to Q; step 6 retrains Q and scores Eq. 1 vs ε.
+init `G_r(s)`; 4a/4c are the §4.2 memorization diagonal and λ bound; 4b is the §4.3 data-order test,
+**now wired live** to the phase-4a machinery (`checks.data_order_check` on the Verifier's own
+α-sample-of-D LossGrid regrouped by the *claimed* order, charged its own forward passes to step 4b —
+the minimal ±β 4a grids cover only Π_i and D_v, not all of D, so 4b pays for its own grid); 4d/4e are
+the §4.1 val-loss and weight-change checks; step 5 adds σ=2 random segments to Q; step 6 retrains Q
+and scores Eq. 1 vs ε.
 Thresholds are the same held-out calibration on run B the phase experiments use (`val_loss_continuity`
 → 19.32, `weight_displacement` → 8.87, `subtraction_bound` λ → 0.5 — the last coincides with the
 constant, **caveat C13**). ε = 1e-6.
 
-**Accept + reject, end to end.** The honest transcript is **accepted** (no check fires, 0 FP); the
-glued transcript (splice after checkpoint 9) is **rejected** — segments 10–18 fire on
-`memorization_diagonal` / `weight_displacement` / `subtraction_bound` / `segment_retraining` — and
-the union verdict agrees with ground truth (which alone may read provenance).
+**Accept + reject, end to end.** The honest transcript is **accepted** (no check fires, 0 FP —
+including step 4b's data-order test, which accepts the honest order at every segment); the glued
+transcript (splice after checkpoint 9) is **rejected** — segments 10–18 fire on
+`memorization_diagonal` / `weight_displacement` / `subtraction_bound` / `segment_retraining`, and
+step 4b's `data_order` **independently flags 7 of the 9 spliced segments** (11, 12, 14–18; 10 and 13
+slip by chance — finding F13 — but the union rejects regardless) — and the union verdict agrees with
+ground truth (which alone may read provenance).
 
 **Every attack is rejected by its attributed Appendix-A step** (claim tests C19–C21, one transcript
 per attack built on the same A/B, verified with the demo's thresholds):
@@ -529,11 +544,17 @@ per attack built on the same A/B, verified with the demo's thresholds):
   {6, 7} with **no cheap check flagging it**: the concrete case for Appendix A's expensive step-6
   random spot-check (finding F4).
 - **Cost (Appendix A.1) — reported, never rescaled to the paper.** At **α = 1.0** (the corpus is tiny,
-  so the Verifier measures every sampled point) the Verifier's compute is **≈ 365 % of training** on
-  the honest transcript and **≈ 415 %** on the glued one — the rejected transcript pays more because
-  its larger |Q| retrains more segments (step-6 FLOPs 3.38e12 vs 0.61e12). This is far above the
-  paper's 1.3 %, which assumes α = 0.01 and |Q| ≪ m; the number is the actual compute the Verifier
-  demanded, reported honestly (raw FLOP ledger in `verify_cost.csv`), not a comparison to the article.
+  so the Verifier measures every sampled point) the Verifier's compute is **≈ 1033 % of training** on
+  the honest transcript and **≈ 1083 %** on the glued one. **Step 4b, now wired live, is the single
+  largest term (≈ 669 %):** its data-order test needs the median of ΔM over the whole claimed D at
+  every closing checkpoint, so it computes its own α-sample-of-D grid (86,640 forward passes = 19
+  checkpoints × 4,560 datapoints) on top of step 4a's ±β windows (≈ 319 %). The honest↔glued gap is
+  still step-6 retraining (FLOPs 3.38e12 vs 0.61e12) — the rejected transcript pays more because its
+  larger |Q| retrains segments 10–18. All far above the paper's 1.3 % (which assumes α = 0.01 and
+  |Q| ≪ m); the number is the actual compute the Verifier demanded, reported honestly (raw FLOP ledger
+  in `verify_cost.csv`), not a comparison to the article. (Before 4b was wired the figures were
+  ≈ 365 % / 415 %; at the paper's α = 0.01 the 4b grid, like 4a's, is 1 % the size, so its ≈ 669 %
+  would fall to a few percent.)
 - **Faithful to the no-provenance rule.** Every verdict is reached without reading
   `transcript.provenance`; only the evaluation harness reads it, and it agrees with the Verifier.
 
@@ -592,6 +613,17 @@ Result CSVs in `results/test/phase5-verify/`: `verify_checks.csv`, `verify_verdi
   alike, so λ stops rising and turns **non-monotone** (0.875 → 0.833). Detection is unaffected (the
   union rejects both), but a Prover choosing `fewer_steps` makes λ a looser, noisier estimate of κ.
   Reported, not corrected — the paper does not fix the convention. Analogous to F2 for addition.
+  **Figure 7 is `lambda_vs_kappa` (x = κ at a fixed attacked segment), not a checkpoint trajectory.**
+  A `lambda_over_checkpoints` framing (track one attacked segment's λ forward over checkpoints) was
+  tried and reverted: λ is built on `ΔM`, a *change-across-boundary* increment, so for j > i the
+  claimed segment's points are no longer being trained and their ΔM is dominated by **forgetting**,
+  not by the retained/dropped split. Measured on a diagonal-capable run: the *honest* forward line
+  λ(Π₁, W_j) runs 0.12, 0.21, **1.67, 3.12, 3.21, 2.62** (diverges, not "flat near 0"), and even a
+  κ=95% attack tracked forward climbs to ~2 rather than settling at 0.95. The bound is only defined
+  at the segment's own boundary W_i; the faithful reproduction sweeps κ there and reads off the
+  dashed λ=κ tight-bound line (near 0 at κ=0, above the line for κ>0). λ mildly exceeding 1 at κ=95%
+  (edge segments: 1.125) is expected — an *upper-bound estimate* on κ, loose/vacuous near total
+  subtraction, and noisier at single-seed α=1.0; the 20-seed sweep (G8) tightens it.
 - **F12.** **At m=18, warmup length and glue/interp completeness flip from the m=8 picture — all
   small-scale effects.** (a) The Appendix-E "11.1% warmup" spans `0.111·m` segments: <1 at m=8 but
   **2 at m=18**, so segment 1 trains entirely at the coldest LR and its ΔM increment is beaten by
@@ -666,8 +698,9 @@ here without asking the user first** (see the rule in START HERE).
 | **D7** | **Confusion tables / FPR / union verdicts** (`potd/evaluation.py`). The paper reports detection qualitatively. | measurement of our own runs, not a change to any defense |
 | **D8** | **`decay` figure** plots ΔM against *offset from each segment's own diagonal*, collapsing every segment onto a shared origin. The paper's Fig 4-right plots memorization against *absolute checkpoint*. | presentation only; the paper's version is now rendered as `memorization_over_time`, and `decay` is kept as an extra view |
 | **D9** | **Held-out calibration of the λ *detection* threshold** for `subtraction_bound` (`max honest λ × THRESHOLD_MARGIN`, floored at `LAMBDA_FLOOR=0.1`). The paper reports λ as a continuous *bound*, never a cut-off, but the union verdict needs a per-segment flag, so some rule was unavoidable — the same forced-by-a-gap situation as D3, and the same held-out methodology. | **approved 2026-08-23.** Forced by a gap; the rule (margin, λ-floor) is ours. The λ table records the raw λ per (κ, mode, p), so the bound itself is always available without the threshold |
+| **D10** | **α = 0.05 flag level** for the Appendix-B data-order test (`ORDER_TEST_ALPHA`, one-sided `binomtest(t, n_t, ½, alternative="greater")`). The paper prescribes the *test* but gives no significance cutoff, and the union verdict needs a per-segment flag, so some rule was unavoidable — the same forced-by-a-gap situation as D3 and D9. Semantics are inverted from the usual alarm convention: a segment's claim is **accepted** when its p-value is *significant* (its own points memorized → p < α), and **flagged** when it sits on the Binom(n_t, ½) null (p ≥ α). | **approved 2026-08-25.** Forced by a gap; the level (0.05) and the one-sided direction are ours. `data_order.csv` records per-segment and pooled t/n_t and the raw p-values over the n_t sweep, so the flag is one number away from any other α. **Provisional:** the level, and whether m-segment multiplicity needs a correction, are fixed once at reduced tier and carried to the paper run — **task G7** (its weak point: a per-segment α over m segments has no family-wise correction; honest A drew 0 FP at m=18, untested at paper scale) |
 
-D3–D7 and D9 are either forced by something the paper leaves unspecified or are measurement rather
+D3–D7, D9 and D10 are either forced by something the paper leaves unspecified or are measurement rather
 than method. D1 and D2 are genuine additions to the paper's defenses; they were built before this
 rule existed, put to the user on 2026-08-18, and **approved as the primary statistics**.
 
@@ -780,12 +813,14 @@ paper counterpart, the same standing as D8). Neither goes on the list above.
       `checks.data_order_check`, `evaluation.ground_truth` `reorder` branch,
       `figures.data_order_figure`, `spec.ProtocolSpec` `n_t` / `order_test_c`. Result in §4:
       `data_order` recall 0.981, 0 FP; all three attacks rejected, honest accepted; finding F13.
-      **Two integration hooks DEFERRED** (held by the phase-5 lock 9d6c6b66 on `constants.py` /
-      `cli.py`): move the provisional constants from `metrics/data_order.py` (`REORDER_KINDS`,
-      `ORDER_TEST_ALPHA`/`_C`, `N_T_DEFAULT`, `N_T_SWEEP`) into `constants.py` + `PHASE_OF["reorder"]
-      = "phase4"`; add the `reorder` branch + `--n-t` to `cli.py` and `data_order` to `--only`. Run
-      it via the claim test / `experiments.reorder.run` until those free. Proposed deviation **D10**
-      (α=0.05 flag level) awaiting approval.
+      **Integration hooks DONE 2026-08-26** (were deferred behind the phase-5 lock): the provisional
+      constants (`REORDER_KINDS`, `ORDER_TEST_ALPHA`/`_C`, `N_T_DEFAULT`, `N_T_SWEEP`) moved from
+      `metrics/data_order.py` to `constants.py` (importers `attacks/reorder.py`, `experiments/reorder.py`
+      repointed; `data_order.py` imports the two it defaults on) + `PHASE_OF["reorder"] = "phase4"`;
+      `cli.py` now has the `reorder` experiment branch (+ `--n-t`, generalized the epsilon-n/a message
+      to cover the inference-only detector) and `data_order` / `init_deviation` in the `--only` help.
+      303 unit+smoke green; CLI branch smoke-run end to end. Deviation **D10**
+      (α=0.05 flag level) **approved 2026-08-25**, on §5b (provisional → G7).
 - [x] **T11 (4b). Phase 4b — DONE.** Init-spoofing attack (`attacks/fake_init.py`: perturbed δ-sweep +
       `foreign_init`, both replacing only checkpoint 0) vs the App-A **step-3** init check
       (`checks.init_check`, recompute `G_r(s)` and compare, `INIT_ATOL = 1e-6`; App-D hardness cited).
@@ -802,8 +837,11 @@ paper counterpart, the same standing as D8). Neither goes on the list above.
       Verifier on its own honest A / held-out B / self-built glue attack: honest **accepted** (0 FP),
       glued **rejected**, cost measured (§4). The per-attack rejection matrix is now green — claim
       tests **C19–C21** build an interpolation / subtraction / addition transcript each and assert the
-      attributed step (4a memorization / 4c λ / 6 retraining) rejects it (no longer skipped). Step 4b
-      (data-order) is a skeleton in the orchestrator, charged no compute; step 3 (init) is delegated to
+      attributed step (4a memorization / 4c λ / 6 retraining) rejects it (no longer skipped). **Step 4b
+      (data-order) is now wired live** to the phase-4a App-B test (`verify.data_order_results` →
+      `checks.data_order_check` on the Verifier's own α-sample-of-D grid; enabled in the demo via
+      `run_4b`, charged its own forward passes to step 4b) — claim test **C23** asserts it accepts the
+      honest order (0 FP) and independently flags the glued tail; step 3 (init) is delegated to
       `checks.init_check` by phase 4b. Held-out λ threshold coincides with the constant at test scale
       (**caveat C13**). Genuinely data-driven λ, α=0.01 cost and 20-seed sweeps are full-scale (G8).
 - [ ] T13. Paper-exact end-to-end run (see cost estimate below).

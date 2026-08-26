@@ -248,26 +248,28 @@ def test_subtitle_is_empty_without_a_summary():
 
 # -- phase 3: subtraction figures --------------------------------------------------------
 
-def test_lambda_over_checkpoints_one_line_per_kappa_plus_honest():
+def test_lambda_vs_kappa_one_line_per_mode_p_plus_diagonal():
     rows = []
-    for seg in range(1, 6):                       # honest run: lambda across all checkpoints
+    for seg in range(1, 6):                       # honest rows exist but this figure ignores them
         for p in (0.1, 0.2):
             rows.append({"config": "A", "mode": "honest", "p": p, "kappa": 0.0,
                          "segment": seg, "attacked": False, "lambda": 0.05})
     for mode in ("resample_retained", "fewer_steps"):
         for p in (0.1, 0.2):
             for seg in (1, 3):
-                for kappa, lam in [(0.5, 0.6), (0.95, 0.95)]:
+                for kappa, lam in [(0.0, 0.0), (0.5, 0.6), (0.95, 0.95)]:
                     rows.append({"config": f"seg{seg}-{mode}", "mode": mode, "p": p,
                                  "kappa": kappa, "segment": seg, "attacked": True, "lambda": lam})
-    ax = fig_mod.lambda_over_checkpoints_figure(rows, mode="resample_retained", p=0.1).axes[0]
+    ax = fig_mod.lambda_vs_kappa_figure(rows, segment=1).axes[0]
     labels = [l.get_label() for l in ax.get_lines()]
-    assert any("honest" in x for x in labels)     # the kappa=0 honest baseline
-    assert sum(1 for x in labels if x.startswith(r"$\kappa=") and "honest" not in x) == 2  # 50%,95%
-    honest_line = next(l for l in ax.get_lines() if "honest" in l.get_label())
-    assert list(honest_line.get_xdata()) == [1, 2, 3, 4, 5]
-    with pytest.raises(ValueError, match="no lambda rows"):   # p absent -> no honest, no attacks
-        fig_mod.lambda_over_checkpoints_figure(rows, mode="resample_retained", p=0.9)
+    # one line per (mode, p) = 4, plus the dashed lambda=kappa reference
+    assert sum(1 for x in labels
+               if x.startswith("resample_retained") or x.startswith("fewer_steps")) == 4
+    assert any(r"\lambda=\kappa" in x for x in labels)
+    line = next(l for l in ax.get_lines() if l.get_label() == "resample_retained, p=0.1")
+    assert list(line.get_xdata()) == [0.0, 0.5, 0.95]   # x is the kappa sweep, sorted
+    with pytest.raises(ValueError, match="no lambda rows for attacked segment"):
+        fig_mod.lambda_vs_kappa_figure(rows, segment=99)
 
 
 def test_quantile_fraction_heatmap_shape_and_bounds():
@@ -394,7 +396,7 @@ def test_render_directory_reports_what_it_could_not_draw(tmp_path):
     assert all(p.parent.name == "figures" for p in written)
     assert {s.split(":")[0] for s in skipped} == {
         "val_loss", "memorization_matrix", "memorization_over_time", "retraining", "decay",
-        "lambda_over_checkpoints", "frac_above_p50", "frac_below_p10", "delta_m_histogram",
+        "lambda_vs_kappa", "frac_above_p50", "frac_below_p10", "delta_m_histogram",
         "data_order", "init_deviation"}
 
 

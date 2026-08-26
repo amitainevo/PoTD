@@ -176,6 +176,14 @@ def cmd_experiment(args) -> int:
                               calibrate_on_holdout=calibrate,
                               modes=modes, kappas=kappas,
                               retrain_forward=args.retrain_forward)
+    elif args.name == "reorder":
+        from .experiments import reorder as reorder_exp
+
+        # Section 4.3 data-order test vs the reorder / substitution attack. The attack keeps the
+        # honest weights, so there is no re-execution (epsilon n/a); the App-B test is inference-only.
+        # --n-t overrides the flagging n_t (default: every point the claimed order puts in a segment).
+        out = reorder_exp.run(spec, workdir, reuse=args.reuse, n_t=args.n_t,
+                              calibrate_on_holdout=calibrate)
     elif args.name == "init_spoof":
         from .experiments import init_spoof
 
@@ -207,8 +215,9 @@ def cmd_experiment(args) -> int:
         print(report.markdown_table([{"config": k, **v} for k, v in verdicts.items()]))
     eps = out["summary"].get("epsilon")
     if eps is None:
-        # init_spoof: step 3 is an exact comparison, so there is no re-execution and no epsilon.
-        print("\nepsilon = n/a (step 3 rejects on an exact W_0 comparison; no re-execution)")
+        # init_spoof (exact W_0 recompute, step 3) and reorder (inference-only App-B data-order
+        # test) do no re-execution, so there is no (epsilon, delta) reproducibility threshold.
+        print("\nepsilon = n/a (inference-only detector; no re-execution)")
     else:
         print(f"\nepsilon = {eps:.3e} "
               f"(from {len(out['summary']['epsilon_calibration_errors'])} honest re-executions)")
@@ -388,6 +397,9 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--deltas", default=None,
                    help="init_spoof only: comma-separated perturbation magnitudes bracketing "
                         "INIT_ATOL, e.g. 1e-8,1e-7,1e-6,1e-5")
+    p.add_argument("--n-t", type=int, default=None, dest="n_t",
+                   help="reorder only: Appendix-B n_t, the number of a claimed segment's points the "
+                        "data-order test scores (default: every point the claimed order assigns)")
     p.add_argument("--no-holdout-calibration", action="store_true",
                    dest="no_holdout_calibration",
                    help="use the fixed z_threshold=4.0 instead of calibrating the outlier "
@@ -415,8 +427,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--only", default=None,
                    help="comma-separated subset of: displacement, val_loss, "
                         "memorization_matrix, memorization_over_time, retraining, decay, "
-                        "lambda_over_checkpoints, frac_above_p50, frac_below_p10, "
-                        "delta_m_histogram")
+                        "lambda_vs_kappa, frac_above_p50, frac_below_p10, "
+                        "delta_m_histogram, data_order, init_deviation")
     p.set_defaults(func=cmd_figures)
 
     p = sub.add_parser("check", help="verify transcript integrity hashes")
