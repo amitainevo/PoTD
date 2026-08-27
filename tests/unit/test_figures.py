@@ -397,7 +397,8 @@ def test_render_directory_reports_what_it_could_not_draw(tmp_path):
     assert {s.split(":")[0] for s in skipped} == {
         "val_loss", "memorization_matrix", "memorization_over_time", "retraining", "decay",
         "lambda_vs_kappa", "frac_above_p50", "frac_below_p10", "delta_m_histogram",
-        "data_order", "init_deviation"}
+        "data_order", "init_deviation",
+        "detection_vs_alpha", "detection_joint", "resource_breakdown"}
 
 
 def test_render_directory_honours_only(tmp_path):

@@ -47,7 +47,8 @@ from . import report  # noqa: E402
 FIGURE_KINDS = ("displacement", "val_loss", "memorization_matrix", "memorization_over_time",
                 "retraining", "decay",
                 "lambda_vs_kappa", "frac_above_p50", "frac_below_p10", "delta_m_histogram",
-                "data_order", "init_deviation")
+                "data_order", "init_deviation",
+                "detection_vs_alpha", "detection_joint", "resource_breakdown")
 
 # The memorization figures come in an `M` and a `ΔM` flavour, but only ΔM is auto-rendered:
 # ΔM is the statistic that tracks the diagonal (finding F7) while `M` keeps growing to the end
@@ -784,6 +785,167 @@ def init_deviation_figure(rows: Sequence[dict], *, summary: dict | None = None,
 
 
 # ---------------------------------------------------------------------------------------
+# 12. detection probability vs the Verifier sampling fraction alpha (the analysis)
+# ---------------------------------------------------------------------------------------
+
+def _style_extra(ax) -> None:
+    """The spine/grid styling `_finish` applies to the primary axis, for a secondary panel."""
+    ax.grid(True, alpha=0.25, linewidth=0.6)
+    ax.set_axisbelow(True)
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+
+
+def detection_vs_alpha_figure(power_rows: Sequence[dict], joint_rows: Sequence[dict] | None = None,
+                              *, scenario: str, summary: dict | None = None,
+                              title: str | None = None) -> Figure:
+    """One scenario's per-defense detection probability against alpha (log x), with the honest FPR.
+
+    Top panel: recall vs alpha, one line per cheap check (solid = alpha-dependent detector, with its
+    Wilson band; dashed = alpha-independent reference read off full weights), the bold joint (union of
+    the scenario's cheap checks), and the retraining backstop as a dotted level. Bottom panel: the
+    honest false-positive rate for the same checks -- the other half a detection number needs, since a
+    check that flags everything at tiny alpha (noisy sub-sample) is worthless. All from our own CSVs.
+    """
+    by_check: dict[str, list[dict]] = {}
+    for r in power_rows:
+        by_check.setdefault(str(r["check"]), []).append(r)
+
+    fig, (ax, axf) = plt.subplots(2, 1, figsize=(8, 6.6), dpi=DPI, sharex=True,
+                                  height_ratios=[2, 1])
+    for i, check in enumerate(sorted(by_check)):
+        pts = sorted(
+            ((_numeric(r["alpha"]), _numeric(r["detection_prob"]), _numeric(r["ci_lo"]),
+              _numeric(r["ci_hi"]), _numeric(r["fpr"])) for r in by_check[check]),
+            key=lambda p: p[0],
+        )
+        if not pts:
+            continue
+        xs = [p[0] for p in pts]
+        indep = any(str(r.get("alpha_independent")) == "True" for r in by_check[check])
+        style = _style(check, i)
+        ls = "--" if indep else "-"
+        ax.plot(xs, [p[1] for p in pts], marker="o", markersize=3, label=check, linestyle=ls,
+                **style)
+        if not indep:
+            ax.fill_between(xs, [p[2] for p in pts], [p[3] for p in pts],
+                            color=style["color"], alpha=0.12, zorder=1)
+        axf.plot(xs, [p[4] for p in pts], marker=".", markersize=3, linestyle=ls,
+                 color=style["color"], alpha=0.85, linewidth=1.1)
+
+    if joint_rows:
+        jp = sorted(
+            ((_numeric(r["alpha"]), _numeric(r["joint_prob"]), _numeric(r["joint_fpr"]),
+              _numeric(r.get("backstop_recall"))) for r in joint_rows),
+            key=lambda p: p[0],
+        )
+        xs = [p[0] for p in jp]
+        ax.plot(xs, [p[1] for p in jp], color="#111111", linewidth=2.6, marker="o",
+                markersize=3, label="joint (union)", zorder=5)
+        axf.plot(xs, [p[2] for p in jp], color="#111111", linewidth=1.6, alpha=0.85)
+        backstop = [p[3] for p in jp if np.isfinite(p[3])]
+        if backstop:
+            ax.axhline(backstop[0], color="#6c757d", linewidth=1.2, linestyle=":", zorder=1,
+                       label=f"retraining backstop ({backstop[0]:.2f})")
+
+    ax.set_xscale("log")
+    ax.set_ylim(-0.03, 1.03)
+    axf.set_ylim(-0.03, 1.03)
+    ax.set_ylabel("detection probability (recall)")
+    axf.set_ylabel("false-positive rate")
+    axf.set_xlabel(r"$\alpha$   (Verifier sampling fraction of the data, log scale)")
+    ax.legend(fontsize=7.5, frameon=False, ncol=2)
+    _style_extra(axf)
+    return _finish(fig, ax, title or f"detection vs α — {scenario}", summary)
+
+
+def detection_joint_figure(rows: Sequence[dict], *, summary: dict | None = None,
+                           title: str | None = None) -> Figure:
+    """The joint (union-of-cheap-checks) detection probability vs alpha, one line per scenario.
+
+    The cross-defense view the user asked for: where the defenses differ, each attack's joint curve
+    sits at a different place. Recall is solid; the honest joint FPR is the dotted companion of the
+    same colour, so both halves are on one axis.
+    """
+    by_scen: dict[str, list[dict]] = {}
+    for r in rows:
+        by_scen.setdefault(str(r["scenario"]), []).append(r)
+
+    fig, ax = plt.subplots(figsize=(8, 4.6), dpi=DPI)
+    for i, scen in enumerate(sorted(by_scen)):
+        pts = sorted(
+            ((_numeric(r["alpha"]), _numeric(r["joint_prob"]), _numeric(r["joint_fpr"]))
+             for r in by_scen[scen]),
+            key=lambda p: p[0],
+        )
+        if not pts:
+            continue
+        xs = [p[0] for p in pts]
+        color = ATTACK_COLORS[i % len(ATTACK_COLORS)]
+        ax.plot(xs, [p[1] for p in pts], marker="o", markersize=3, color=color, linewidth=1.9,
+                label=f"{scen} (recall)")
+        ax.plot(xs, [p[2] for p in pts], marker=".", markersize=3, color=color, linewidth=1.0,
+                linestyle=":", alpha=0.7)
+
+    ax.set_xscale("log")
+    ax.set_ylim(-0.03, 1.03)
+    ax.set_xlabel(r"$\alpha$   (Verifier sampling fraction, log scale)")
+    ax.set_ylabel("joint detection probability")
+    ax.legend(fontsize=8, frameon=False, ncol=2)
+    return _finish(fig, ax, title or "joint detection vs α (union of cheap checks, dotted = FPR)",
+                   summary)
+
+
+def resource_breakdown_figure(rows: Sequence[dict], *, summary: dict | None = None,
+                              title: str | None = None) -> Figure:
+    """The documented timing / memory / compute breakdown from the resources ledger.
+
+    Left: wall-time summed by step kind (the training runs and grid passes dominate; the NumPy
+    alpha-sweep is nearly free). Right: peak RSS in chronological order -- it should *plateau* rather
+    than climb, which is the evidence that freeing the transcripts/grids each seed works.
+    """
+    secs: dict[str, float] = {}
+    flops: dict[str, float] = {}
+    for r in rows:
+        step = str(r["step"])
+        secs[step] = secs.get(step, 0.0) + _numeric(r.get("seconds"))
+        flops[step] = flops.get(step, 0.0) + _numeric(r.get("flops"))
+    steps = sorted((s for s in secs if secs[s] > 0 or flops[s] > 0),
+                   key=lambda s: -secs.get(s, 0.0))
+
+    fig, (ax, ax2) = plt.subplots(1, 2, figsize=(10.5, 4.6), dpi=DPI)
+    ypos = range(len(steps))
+    ax.barh(list(ypos), [secs[s] for s in steps], color=ATTACK_COLORS[2], alpha=0.9)
+    ax.set_yticks(list(ypos))
+    ax.set_yticklabels(steps, fontsize=8)
+    ax.invert_yaxis()
+    ax.set_xlabel("wall-time (s, summed over seeds)")
+    for y, s in zip(ypos, steps):
+        if flops[s] > 0:
+            ax.text(secs[s], y, f"  {flops[s]:.1e} FLOP", va="center", fontsize=6.5,
+                    color="#555555")
+
+    peaks = [_numeric(r.get("peak_rss_mb")) for r in rows]
+    ax2.plot(range(len(peaks)), peaks, color=ATTACK_COLORS[0], linewidth=1.4)
+    ax2.set_xlabel("step index (chronological)")
+    ax2.set_ylabel("peak RSS (MiB)")
+    if peaks:
+        ax2.set_ylim(0, max(peaks) * 1.15 or 1.0)
+    _style_extra(ax2)
+
+    total_s = sum(secs.values())
+    cost = sum(_numeric(r.get("cost_usd")) for r in rows)
+    stamp = f"total {total_s:.1f}s"
+    if summary and summary.get("total_cost_usd") is not None:
+        stamp += f" · ${_numeric(summary['total_cost_usd']):.4f} (nominal)"
+    else:
+        stamp += f" · ${cost:.4f} (nominal)"
+    ax2.annotate(stamp, xy=(0.98, 0.02), xycoords="axes fraction", ha="right", fontsize=7.5,
+                 color="#555555")
+    return _finish(fig, ax, title or "resource breakdown (timing · memory · compute)", summary)
+
+
+# ---------------------------------------------------------------------------------------
 # discovery: render whatever a results directory can support
 # ---------------------------------------------------------------------------------------
 
@@ -1000,6 +1162,32 @@ def render_directory(results_dir: str | Path, *, only: Iterable[str] | None = No
         else:
             _save(init_deviation_figure(rows, summary=summary), "init_deviation")
 
+    if "detection_vs_alpha" in wanted:
+        rows = _rows("detection_power")
+        joint = _rows("detection_joint") or []
+        if rows is None:
+            skipped.append("detection_vs_alpha: no detection_power.csv (analysis only)")
+        else:
+            for scen in sorted({str(r["scenario"]) for r in rows}):
+                prows = [r for r in rows if str(r["scenario"]) == scen]
+                jrows = [r for r in joint if str(r["scenario"]) == scen]
+                _save(detection_vs_alpha_figure(prows, jrows, scenario=scen, summary=summary),
+                      f"detection_vs_alpha-{scen}")
+
+    if "detection_joint" in wanted:
+        rows = _rows("detection_joint")
+        if rows is None:
+            skipped.append("detection_joint: no detection_joint.csv (analysis only)")
+        else:
+            _save(detection_joint_figure(rows, summary=summary), "detection_joint")
+
+    if "resource_breakdown" in wanted:
+        rows = _rows("resources")
+        if rows is None:
+            skipped.append("resource_breakdown: no resources.csv (analysis only)")
+        else:
+            _save(resource_breakdown_figure(rows, summary=summary), "resource_breakdown")
+
     return written, skipped
 
 
@@ -1009,10 +1197,12 @@ def render_tier(tier_dir: str | Path, *, only: Iterable[str] | None = None
     tier_dir = Path(tier_dir)
     written: list[Path] = []
     skipped: list[str] = []
-    # Most kinds render from `<kind>.csv`; two read a differently-named table
-    # (lambda_vs_kappa <- lambda.csv, delta_m_histogram <- delta_distribution.csv), so
+    # Most kinds render from `<kind>.csv`; a few read a differently-named table
+    # (lambda_vs_kappa <- lambda.csv, delta_m_histogram <- delta_distribution.csv,
+    # detection_vs_alpha <- detection_power.csv, resource_breakdown <- resources.csv), so
     # name those explicitly.
-    known = {f"{kind}.csv" for kind in FIGURE_KINDS} | {"lambda.csv", "delta_distribution.csv"}
+    known = ({f"{kind}.csv" for kind in FIGURE_KINDS}
+             | {"lambda.csv", "delta_distribution.csv", "detection_power.csv", "resources.csv"})
     for child in sorted(p for p in tier_dir.iterdir() if p.is_dir() and p.name != paths.FIGURES_DIRNAME):
         present = {f.name for f in child.glob("*.csv")}
         if not present & known:

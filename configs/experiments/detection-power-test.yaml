@@ -1,0 +1,42 @@
+# Analysis: detection probability vs the Verifier's sampling fraction alpha (protocol.alpha).
+#
+# NOT a phase -- a measurement of our own runs (D7 category) sweeping the paper's App-G.3 cost knob.
+# Same training scale as the memorization-based phases so the diagonal / lambda / data-order tests
+# are meaningful: memorization needs a segment long vs Adam's momentum horizon 1/(1-beta1) ~ 10
+# steps (finding F6), so steps_per_segment is 60 (horizon/segment ~ 0.17, the reliable regime).
+#
+# m = 18 (the paper's value); micro_batch 4 x accum 1 = 4 datapoints/step x 60 steps => k = 240
+# datapoints/segment. alpha starts at 1.0 (the base grid measures every point); the experiment
+# sweeps alpha DOWN over constants.DETECTION_ALPHAS by sub-sampling that full grid, so a single
+# alpha=1.0 grid per transcript feeds the whole curve.
+#
+# Data budget: m*k + n_val = 18*240 + 240 = 4560 of the corpus's 4718 datapoints (block_size 64) --
+# the same footprint as the subtraction config. The experiment trains A + a held-out B (+ a
+# shared-init shadow for the interpolation scenario) per seed, overwriting the previous seed's
+# transcripts, so disk peaks at one seed.
+extends: ../tiers/test.yaml
+
+run_id: A
+notes: "analysis: detection probability vs alpha (Verifier sampling fraction), test scale"
+
+data:
+  name: shakespeare
+  tokens_file: train.bin
+
+train:
+  micro_batch_size: 4
+  grad_accum_steps: 1        # 4 datapoints/step
+  steps_per_segment: 60      # k = 240 datapoints per segment (F6: >> Adam's momentum horizon)
+  warmup_steps: 60           # warmup = exactly one segment (not the 2-segment 11.1% rule at m=18)
+  # The grids (one forward pass per checkpoint over every sampled datapoint) dominate this
+  # analysis's cost, but that cost is compute-bound (the large vocab projection), so the eval batch
+  # size does not change wall time -- it only trades memory for locality. Kept modest so the per-
+  # checkpoint logits allocation stays small (the user's "avoid memory explosion"); it is a Verifier
+  # inference knob and changes no per-datapoint loss. Training still uses micro_batch_size above.
+  eval_micro_batch_size: 8
+  log_every: 0
+
+protocol:
+  num_segments: 18           # the paper's m; attacked positions 1, 10, 18 -> middle = 10
+  n_val: 240                 # n_v = k
+  alpha: 1.0                 # base grid measures every point; the sweep sub-samples it downward

@@ -200,6 +200,25 @@ def cmd_experiment(args) -> int:
         # verifies each. --replicates is the re-execution count for step 6 and epsilon calibration.
         out = verify_exp.run(spec, workdir, reuse=args.reuse, glue_after=args.glue_after,
                              epsilon_replicates=args.replicates, calibrate_on_holdout=calibrate)
+    elif args.name == "detection_power":
+        from .experiments import detection_power
+
+        # Analysis (not a phase): detection probability vs the Verifier sampling fraction alpha.
+        # One full grid per transcript is sub-sampled for each alpha (no per-alpha forward pass);
+        # detection is averaged over --seeds training seeds x --subsamples random alpha-subsamples,
+        # reporting recall AND the honest FPR plus a per-step timing/memory/compute/cost ledger.
+        # The run is strictly sequential and overwrites each seed's transcripts (bounded memory).
+        seeds_count = args.seeds if args.seeds is not None else constants.DETECTION_SEEDS
+        subsamples = (args.subsamples if args.subsamples is not None
+                      else constants.DETECTION_SUBSAMPLES)
+        alphas = (tuple(float(x) for x in args.alphas.split(",")) if args.alphas
+                  else constants.DETECTION_ALPHAS)
+        scenarios = (tuple(args.scenarios.split(",")) if args.scenarios
+                     else constants.DETECTION_SCENARIOS)
+        out = detection_power.run(
+            spec, workdir, seeds_count=seeds_count, subsamples=subsamples, alphas=alphas,
+            scenarios=scenarios, keep_transcripts=args.keep_transcripts, reuse=args.reuse,
+            result_dir=report.result_dir(spec.tier, f"{phase}-{args.name}"))
     else:  # pragma: no cover - argparse restricts the choices
         raise ValueError(f"unknown experiment {args.name}")
 
@@ -400,6 +419,21 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--n-t", type=int, default=None, dest="n_t",
                    help="reorder only: Appendix-B n_t, the number of a claimed segment's points the "
                         "data-order test scores (default: every point the claimed order assigns)")
+    p.add_argument("--seeds", type=int, default=None,
+                   help="detection_power only: number of training seeds averaged over "
+                        "(default DETECTION_SEEDS=8; App G.3 uses 20)")
+    p.add_argument("--subsamples", type=int, default=None,
+                   help="detection_power only: random alpha-subsamples per seed "
+                        "(default DETECTION_SUBSAMPLES=16)")
+    p.add_argument("--alphas", default=None,
+                   help="detection_power only: comma-separated alpha grid (default the log grid "
+                        "DETECTION_ALPHAS)")
+    p.add_argument("--scenarios", default=None,
+                   help="detection_power only: comma-separated subset of "
+                        "subtraction,reorder,interpolation")
+    p.add_argument("--keep-transcripts", action="store_true", dest="keep_transcripts",
+                   help="detection_power only: keep the last seed's transcripts instead of cleaning "
+                        "the workdir at the end")
     p.add_argument("--no-holdout-calibration", action="store_true",
                    dest="no_holdout_calibration",
                    help="use the fixed z_threshold=4.0 instead of calibrating the outlier "
@@ -428,7 +462,8 @@ def build_parser() -> argparse.ArgumentParser:
                    help="comma-separated subset of: displacement, val_loss, "
                         "memorization_matrix, memorization_over_time, retraining, decay, "
                         "lambda_vs_kappa, frac_above_p50, frac_below_p10, "
-                        "delta_m_histogram, data_order, init_deviation")
+                        "delta_m_histogram, data_order, init_deviation, "
+                        "detection_vs_alpha, detection_joint, resource_breakdown")
     p.set_defaults(func=cmd_figures)
 
     p = sub.add_parser("check", help="verify transcript integrity hashes")

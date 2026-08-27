@@ -70,7 +70,7 @@ HONEST_LABELS = (HONEST_RUN, "honest", "HONEST")
 # --- experiment -> phase directory ----------------------------------------------------
 PHASE_OF = {"glue": "phase1a", "addition": "phase1b", "memorization": "phase2",
             "subtraction": "phase3", "reorder": "phase4", "init_spoof": "phase4b",
-            "verify": "phase5"}
+            "verify": "phase5", "detection_power": "analysis"}
 
 # --- Appendix A.1 compute accounting (phase 5) ----------------------------------------
 # The Verifier's cost is measured in FLOPs against the model's own per-token FLOP count
@@ -160,6 +160,37 @@ INIT_PERTURBATION_DELTAS = (1e-8, 1e-7, 1e-6, 1e-5, 1e-4, 1e-3, 1e-2)
 # s_rand for the foreign initialization: any value != the honest s_rand (test tier uses 0). One bit
 # of difference avalanches the whole seed, so G_r(s_foreign) is unrelated to the certified W_0.
 DEFAULT_FOREIGN_S_RAND = 1
+
+# --- analysis: detection probability vs the Verifier's sampling fraction alpha --------
+# NOT a phase and NOT a new detection method -- a *measurement* of our own runs (like the
+# confusion tables, deviation D7), sweeping the paper's own cost knob alpha (protocol.alpha,
+# App G.3) to read how each Section-4.x defense's detection probability grows with it. The
+# experiment (potd/experiments/detection_power.py) computes one full LossGrid per transcript and
+# sub-samples its rows for each alpha (no per-alpha forward pass), averaging detection over
+# training seeds x random alpha-subsamples. Both recall (FN) and the honest false-positive rate
+# (FP) are reported. See docs/PROGRESS.md.
+#
+# The alpha grid is log-spaced and chosen so alpha*k lands on round datapoint counts at the test
+# tier's k = 240 (n_t in {1,2,4,8,15,30,60,120,240}); the low end is one datapoint per segment.
+DETECTION_ALPHAS = tuple(n / 240 for n in (1, 2, 4, 8, 15, 30, 60, 120, 240))
+# Training seeds averaged over. App G.3 uses 20; 8 is the tractable laptop default (raise via the
+# runner's --seeds for paper parity -- the full 20-seed sweep is the GPU task family, G8).
+DETECTION_SEEDS = 8
+# Random alpha-subsamples per seed: the within-run Monte-Carlo that turns one transcript into a
+# detection *probability* at each alpha.
+DETECTION_SUBSAMPLES = 16
+# The three scenarios whose detectors are alpha-limited, each a defense family vs the attack it
+# catches: subtraction -> lambda bound + memorization; reorder -> App-B data-order; interpolation
+# -> memorization diagonal. (displacement / init / retraining read full weights -> alpha-independent.)
+DETECTION_SCENARIOS = ("subtraction", "reorder", "interpolation")
+# Representative attack arms for the headline figures. kappa = 0.5 is the paper's bimodal middle
+# rate (App F.4); the CSV records the swept alpha for these, other arms/kappas are a re-run away.
+DETECTION_KAPPA = 0.5
+DETECTION_REORDER_KIND = "random_perm"
+DETECTION_INTERP_VARIANT = "shared_init"    # the Figure-5 "perfectly overlaps" regime (finding F8)
+# Nominal local-CPU price for the resources ledger's cost column. Wall-time is the honest primary
+# cost on a laptop; this only linearly re-prices it, so the reader can rescale to any machine rate.
+DETECTION_COST_USD_PER_HOUR = 0.10
 
 # --- presentation ---------------------------------------------------------------------
 BYTES_PER_MB = 1e6
