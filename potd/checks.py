@@ -338,6 +338,36 @@ def data_order_check(
     return out
 
 
+def sampled_data_order_check(
+    ref_grid, counted, *, alpha_level: float, n_t: int | None = None,
+) -> list[CheckResult]:
+    """Step 4b with `z_i` **estimated by sampling** -- the Appendix-A.1 verification form.
+
+    Identical flag semantics to `data_order_check` (deviation D10: a claim is flagged when its
+    one-sided binomial p-value >= `alpha_level`), but the reference `z_i` is the median over a small
+    random-training sample D_t (`ref_grid`, owner TRAIN_REF_OWNER) and the count is lifted from step
+    4a's windowed grids (`counted` = per-segment claimed Pi_i dM(., W_i)), so no full all-of-D grid
+    is built. See `metrics/data_order.sampled_order_statistic_rows`.
+    """
+    from .metrics import data_order
+
+    out: list[CheckResult] = []
+    for row in data_order.sampled_order_statistic_rows(ref_grid, counted, n_t=n_t):
+        if row["pooled"]:
+            continue
+        p = row["p_value"]
+        out.append(CheckResult(
+            name="data_order",
+            segment=row["segment"],
+            flagged=bool(np.isfinite(p) and p >= alpha_level),
+            statistic=float(p),
+            threshold=float(alpha_level),
+            detail={"t": row["t"], "n_t": row["n_t"], "t_over_nt": row["t_over_nt"],
+                    "median_over_D": row["median_over_D"]},
+        ))
+    return out
+
+
 # ---------------------------------------------------------------------------------------
 # 4.3 / Appendix A step 3: the initialization matches the certified seed (phase 4b)
 # ---------------------------------------------------------------------------------------

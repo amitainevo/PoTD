@@ -164,6 +164,38 @@ def test_sampling_tags_differ_per_segment():
     assert mem.segment_tag(1) != mem.VAL_TAG
 
 
+def test_combine_with_val_reuses_dv_and_preserves_memorization():
+    """Splicing D_v from a shared grid must reproduce the in-grid D_v exactly (step-4a D_v sharing):
+    same points, same val baseline, same dM -- so the diagonal test and lambda are unchanged."""
+    g = build_grid(m=4, per_segment=3, n_val=3)
+    seg = g.owner >= 1
+    pi_only = mem.LossGrid(checkpoints=g.checkpoints, datapoints=g.datapoints[seg],
+                           owner=g.owner[seg], losses=g.losses[:, seg], alpha=g.alpha)
+
+    combined = mem.combine_with_val(pi_only, g)                 # splice D_v back from g
+    assert np.array_equal(np.sort(combined.datapoints), np.sort(g.datapoints))
+    np.testing.assert_array_equal(combined.val_mean_loss(), g.val_mean_loss())
+    dm_c, dm_g = combined.delta_memorization(), g.delta_memorization()
+    for d in g.datapoints[seg]:                                 # dM per Pi point is bit-identical
+        ci = int(np.flatnonzero(combined.datapoints == d)[0])
+        gi = int(np.flatnonzero(g.datapoints == d)[0])
+        np.testing.assert_array_equal(dm_c[:, ci], dm_g[:, gi])
+
+
+def test_combine_with_val_at_a_checkpoint_window():
+    """The real usage: a Pi_i grid over a +-beta window splices D_v at just those checkpoints."""
+    g = build_grid(m=4, per_segment=3, n_val=3)
+    seg = g.owner >= 1
+    window = [int(c) for c in g.checkpoints[1:3]]
+    rows = [g.column_index(c) for c in window]
+    pi_win = mem.LossGrid(checkpoints=np.array(window), datapoints=g.datapoints[seg],
+                          owner=g.owner[seg],
+                          losses=g.losses[np.ix_(rows, np.flatnonzero(seg))], alpha=g.alpha)
+    cw = mem.combine_with_val(pi_win, g)
+    assert [int(c) for c in cw.checkpoints] == window
+    np.testing.assert_array_equal(cw.val_mean_loss(), g.val_mean_loss()[rows])
+
+
 # -- the check wrapper -------------------------------------------------------------------
 
 def test_memorization_check_flags_only_broken_segments():

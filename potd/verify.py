@@ -20,19 +20,17 @@ The seven steps (`docs/paper/06-combined-protocol.md`):
   6. retrain Q              W_hat_i = R(W_{i-1}, Pi_i, c; M); Eq. 1 error vs epsilon
   7. accept or reject
 
-What is and is not built:
+All of step 4 (4a/4b/4c/4d/4e) and steps 1/2/3/5/6/7 are wired live from existing code. Its whole
+inference cost is O(alpha*n) -- the paper's 4*alpha*n*s/3 -- built from a single D_v grid computed
+once at every checkpoint (Appendix A's "the same sample at every checkpoint"):
 
-  * 4a/4b/4c/4d/4e and steps 1/2/3/5/6/7 are wired live from existing code.
-  * 4a is computed *independently* over the +-beta window Appendix A step 4a prescribes (one small
-    per-segment grid), not the standalone memorization experiment's full (m+1)-checkpoint matrix.
-    So the compute the Verifier is charged for is only what it itself does.
-  * 4b (the Appendix-B data-order binomial test) delegates to the phase-4a machinery
-    (`checks.data_order_check` on a grid regrouped by the *claimed* order). It needs the median of
-    dM over the whole claimed D at each closing checkpoint, which the minimal +-beta 4a grids do not
-    cover, so it computes its own honest LossGrid over an alpha-sample of D at every checkpoint and
-    charges those forward passes to step 4b. It is enabled by `run_4b` (the phase-5 experiment turns
-    it on; a narrow re-verification aimed at another step can leave it off, when it is listed in
-    `steps_skipped` and adds nothing to Q or the ledger).
+  * that grid also carries the step-4b data-order reference D_t -- z_i = median dM over a small
+    random-training sample, the App-B median "estimated by sampling" (05-init-and-data-order.md:47),
+    not a full alpha-sample-of-D matrix;
+  * 4a evaluates only each segment's own Pi_i over the +-beta window (Appendix A step 4a) and splices
+    that shared D_v in, so D_v is paid once rather than once per window;
+  * 4b's count rides on 4a's Pi_i, and 4d's val-loss trajectory reads the same D_v. So the compute
+    the Verifier is charged for is only what it itself does, each forward pass once.
 """
 
 from __future__ import annotations
@@ -47,11 +45,8 @@ from . import trainer as trainer_mod
 from . import cost as cost_mod
 from .checks import CheckResult
 from .cost import ComputeLedger
-from .metrics import data_order
 from .metrics import memorization as mem
 from .transcript import Transcript
-
-DATA_ORDER_CHECK = "data_order"  # step 4b (Appendix B), wired to the phase-4a test
 
 
 # ---------------------------------------------------------------------------------------
@@ -97,7 +92,7 @@ class VerifyReport:
 
 
 # ---------------------------------------------------------------------------------------
-# small helpers for steps 1, 3, 5 and the 4b skeleton
+# small helpers for steps 1, 3 and 5
 # ---------------------------------------------------------------------------------------
 
 def window_checkpoints(i: int, beta: int, m: int) -> list[int]:
@@ -158,65 +153,70 @@ def _sample_extra_segments(m: int, Q: list[int], sigma: int, seed: bytes) -> lis
 def windowed_memorization_results(
     transcript: Transcript, prepared, *, alpha: float, beta: int, p: float,
     thresholds: float | dict[str, float], m: int, device: str,
-    ledger: ComputeLedger | None = None,
-) -> list[CheckResult]:
+    ledger: ComputeLedger | None = None, return_pi: bool = False, val_grid=None,
+):
     """Steps 4a + 4c over the +-beta window, one small grid per segment (the Verifier's own work).
 
     Returns the memorization-diagonal and lambda-bound results for every segment. When a `ledger` is
     given, the actual forward-pass count (window size x sampled points) is charged to step 4a; 4c
     reuses the same grid and costs nothing extra. Reused by the experiment to calibrate the lambda
     threshold on a held-out honest run.
+
+    With `val_grid` given, each segment evaluates only Pi_i and splices D_v from `val_grid` (a single
+    D_v grid built once at all checkpoints), so D_v is not re-evaluated per window -- Appendix A's
+    "the same sample at every checkpoint". Only the Pi_i passes are charged (D_v is charged once, by
+    the caller, where `val_grid` is built). Without it, each grid computes its own D_v (the fallback
+    the calibration path uses).
+
+    With `return_pi=True` also returns, per segment, the claimed Pi_i points' dM(., W_i) -- the count
+    step 4b's data-order test needs -- lifted from this same windowed grid so the test adds no
+    forward passes (it rides on 4a). Returns `(results, counted)` where `counted` is a list of
+    `(segment, pi_dm)`.
     """
     results: list[CheckResult] = []
+    counted: list[tuple[int, np.ndarray]] = []
     for seg in range(1, m + 1):
         window = window_checkpoints(seg, beta, m)
         grid = mem.evaluate(transcript, prepared, alpha=alpha, segments=[seg],
-                            checkpoints=window, device=device)
-        if ledger is not None:
+                            checkpoints=window, device=device, include_val=val_grid is None)
+        if ledger is not None:  # charge only what was evaluated here (Pi_i, plus D_v in the fallback)
             ledger.add_inference(cost_mod.STEP_MEMORIZATION, int(grid.datapoints.size),
                                  checkpoints=int(grid.checkpoints.size))
+        if val_grid is not None:
+            grid = mem.combine_with_val(grid, val_grid)   # splice the shared D_v (already charged)
         results.extend(checks_mod.memorization_check(grid))                          # 4a
         results.extend(checks_mod.subtraction_bound_check(grid, p=p,                 # 4c (shares grid)
                                                           lambda_threshold=thresholds))
-    return results
+        if return_pi:
+            pi_dm = grid.delta_memorization()[grid.column_index(seg)][grid.mask(seg)]
+            counted.append((seg, np.asarray(pi_dm, dtype=np.float64)))
+    return (results, counted) if return_pi else results
 
 
-def data_order_results(
-    transcript: Transcript, prepared, *, alpha: float, device: str,
-    n_t: int | None = None, alpha_level: float = constants.ORDER_TEST_ALPHA,
-    ledger: ComputeLedger | None = None, run: bool = False,
-) -> list[CheckResult]:
-    """Step 4b -- the Appendix-B data-order test (Section 4.3), via the phase-4a machinery.
+def _val_loss_trajectory_from_grid(ref_grid, transcript) -> list[dict]:
+    """Step 4d's val-loss trajectory lifted from the step-4b reference grid's D_v rows.
 
-    For each claimed segment i at its closing checkpoint W_i,
-
-        z      = median_{d in D} dM(d, W_i)
-        t(Pi?) = #{ d_j in Pi?_i : dM(d_j, W_i) > z }            ~ Binom(n_t, c) under H0
-
-    and a segment is flagged when a one-sided binomial test *fails* to beat that null (its claimed
-    points did not memorise -- p >= `alpha_level`, deviation D10). The reference `assignment` is the
-    *claimed* order (`prepared.partition`, derived from the claimed D and s_rand), never
-    `transcript.provenance`.
-
-    `run=False` returns a single not-run sentinel (flagged=False, segment=None), so a re-verification
-    aimed at a different step can list 4b in `steps_skipped` and leave Q untouched. `run=True`
-    computes one honest LossGrid over an alpha-sample of D at every checkpoint (dM is
-    ordering-independent, so no retraining and no per-order grid -- `metrics/data_order.py`), regroups
-    it by the claim, and charges the grid's forward passes to step 4b. The minimal +-beta 4a grids
-    cover only Pi_i and D_v, not all of D, so 4b cannot reuse them and pays for its own grid.
+    The reference grid already evaluates D_v at every checkpoint (it needs the val baseline for dM),
+    and its D_v sample uses the same tag/alpha/seed as `checks.val_loss_trajectory`, so the
+    trajectory is identical -- reusing it means D_v is evaluated once (charged to 4d) instead of
+    twice.
     """
-    if not run:
-        return [CheckResult(
-            name=DATA_ORDER_CHECK, segment=None, flagged=False,
-            statistic=float("nan"), threshold=float("nan"),
-            detail={"status": "skipped", "step": "4b"},
-        )]
-    grid = mem.evaluate(transcript, prepared, alpha=alpha, device=device)
-    if ledger is not None:
-        ledger.add_inference(cost_mod.STEP_DATA_ORDER, int(grid.datapoints.size),
-                             checkpoints=int(grid.checkpoints.size))
-    assignment = data_order.assignment_from_partition(prepared.partition)
-    return checks_mod.data_order_check(grid, assignment, alpha_level=alpha_level, n_t=n_t)
+    val_mean = ref_grid.val_mean_loss()
+    n_val = int(ref_grid.mask(mem.VAL_OWNER).sum())
+    ckpt_row = {int(c): i for i, c in enumerate(ref_grid.checkpoints)}
+    rows: list[dict] = []
+    for rec in sorted(transcript.records, key=lambda r: r.index):
+        i = ckpt_row.get(int(rec.index))
+        if i is None:
+            continue
+        rows.append({
+            "checkpoint": rec.index,
+            "segment": rec.segment,
+            "val_loss_recomputed": float(val_mean[i]),
+            "val_loss_claimed": rec.metrics.get("val_loss"),
+            "n_val_points": n_val,
+        })
+    return rows
 
 
 # ---------------------------------------------------------------------------------------
@@ -235,7 +235,6 @@ def verify(
     n_t: int | None = None,
     replicates: tuple[int, ...] = (0,),
     device: str | None = None,
-    run_4b: bool = False,
     prepared=None,
 ) -> VerifyReport:
     """Run Appendix A on `transcript` and return the verdict, evidence and measured cost.
@@ -282,34 +281,41 @@ def verify(
     ledger.set_prover_tokens(int(spec.summary()["total_tokens"]))
     ledger.add_hashes(int(prepared.base_index.n))  # step 2 hashed all of D to recompute s
 
-    # -- step 4a + 4c: memorization and the lambda bound, over the +-beta window ----------
-    # One small grid per segment: Pi_i's alpha-sample and D_v's alpha-sample, at the window's
-    # checkpoints. This is the Verifier's own minimal computation, independent of any full matrix.
-    results.extend(windowed_memorization_results(
+    # -- step 4: flag suspicious segments (Appendix A step 4) -----------------------------
+    # One D_v grid, built once at all checkpoints, serves every step -- Appendix A's "the same
+    # sample at every checkpoint". It carries the step-4b data-order reference D_t (z_i = median dM
+    # over a random-training sample, "estimated by sampling", 05-init-and-data-order.md:47) and the
+    # D_v that 4a's dM, 4c's lambda and 4d's val-loss trajectory all read. Each segment then only
+    # evaluates its own Pi_i over the +-beta window (Appendix A step 4a), splicing this D_v in. So
+    # the whole of step 4 is O(alpha*n) -- the paper's 4*alpha*n*s/3 -- with D_v paid once, not once
+    # per window.
+    n_ref = max(1, int(round(alpha * prepared.partition.segment_size)))
+    ref_grid = mem.evaluate(transcript, prepared, alpha=alpha, segments=[],
+                            train_ref=n_ref, device=device)
+    ledger.add_inference(cost_mod.STEP_DATA_ORDER, n_ref,          # 4b: the D_t reference
+                         checkpoints=int(ref_grid.checkpoints.size))
+
+    mem_results, counted = windowed_memorization_results(         # 4a + 4c (D_v spliced from ref_grid)
         transcript, prepared, alpha=alpha, beta=beta, p=p, thresholds=thresholds,
-        m=m, device=device, ledger=ledger,
-    ))
+        m=m, device=device, ledger=ledger, return_pi=True, val_grid=ref_grid,
+    )
+    results.extend(mem_results)
     steps_run.extend(["4a", "4c"])
 
-    # -- step 4b: data-order test (Appendix B / Section 4.3, phase-4a machinery) -----------
-    results.extend(data_order_results(
-        transcript, prepared, alpha=alpha, device=device, n_t=n_t,
-        ledger=ledger, run=run_4b,
-    ))
-    (steps_run if run_4b else steps_skipped).append("4b")
+    results.extend(checks_mod.sampled_data_order_check(           # 4b (rides on 4a's Pi_i)
+        ref_grid, counted, alpha_level=constants.ORDER_TEST_ALPHA, n_t=n_t))
+    steps_run.append("4b")
 
-    # -- step 4d + 4e: validation-loss continuity and weight displacement -----------------
-    cheap_results, cheap_raw = checks_mod.cheap_checks(
-        transcript, prepared, z_threshold=thresholds,
-        window=constants.OUTLIER_WINDOW, alpha=alpha,
-    )
-    results.extend(cheap_results)
+    trajectory = _val_loss_trajectory_from_grid(ref_grid, transcript)   # 4d: D_v from ref_grid
+    if trajectory:
+        ledger.add_inference(cost_mod.STEP_VAL_LOSS, int(trajectory[0]["n_val_points"]),
+                             checkpoints=len(trajectory))
+    results.extend(checks_mod.val_loss_continuity_check(
+        trajectory, spec=prepared.spec, z_threshold=thresholds, window=constants.OUTLIER_WINDOW))
+    disp_results, _ = checks_mod.displacement_check(              # 4e: weight norms, no forward pass
+        transcript, spec=prepared.spec, z_threshold=thresholds, window=constants.OUTLIER_WINDOW)
+    results.extend(disp_results)
     steps_run.extend(["4d", "4e"])
-    traj = cheap_raw["val_loss"]
-    if traj:  # 4d evaluated the D_v alpha-sample at every checkpoint
-        ledger.add_inference(cost_mod.STEP_VAL_LOSS, int(traj[0]["n_val_points"]),
-                             checkpoints=len(traj))
-    # 4e is weight norms only -- no forward pass, nothing to charge.
 
     # -- build Q, then step 5: add sigma random segments ----------------------------------
     Q = checks_mod.suspicious_segments(results)

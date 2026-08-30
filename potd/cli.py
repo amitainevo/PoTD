@@ -292,7 +292,7 @@ def cmd_verify(args) -> int:
     if rep.reason:
         print("  reason: " + ", ".join(
             f"seg {r['segment']}: {r['check']}" for r in rep.reason))
-    print(f"  steps not built (skeleton): {rep.steps_skipped or 'none'}")
+    print(f"  steps run: {', '.join(rep.steps_run)}")
     print("\n== verifier compute (Appendix A.1) ==")
     print(report.markdown_table(
         rep.cost_rows(name),

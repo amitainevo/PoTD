@@ -145,3 +145,64 @@ def test_check_flags_fabricated_orders_and_clears_the_true_one():
     fake = checks.data_order_check(g, scrambled_assignment(5, 12), alpha_level=0.05)
     assert sum(r.flagged for r in fake) >= 4           # a fabricated order is flagged
     assert all(r.name == "data_order" for r in honest + fake)
+
+
+# -- the sampled-reference (verification / A.1) form -------------------------------------
+
+def ref_grid_from(g):
+    """The same grid with every training point relabelled as the D_t reference (owner -1)."""
+    owner = g.owner.copy()
+    owner[owner >= 1] = mem.TRAIN_REF_OWNER
+    return mem.LossGrid(checkpoints=g.checkpoints, datapoints=g.datapoints, owner=owner,
+                        losses=g.losses)
+
+
+def counted_from(g, assignment, m):
+    """Per claimed segment i, the dM(., W_i) of the points the ordering assigns to i (from 4a)."""
+    dM = g.delta_memorization()
+    out = []
+    for seg in range(1, m + 1):
+        ids_for_seg = [d for d, s in assignment.items() if s == seg]
+        cols = np.isin(g.datapoints, ids_for_seg)
+        out.append((seg, dM[g.column_index(seg)][cols]))
+    return out
+
+
+def test_sampled_z_equals_full_grid_z_when_reference_is_the_whole_training_set():
+    """The sampled machinery must reduce to the exact statistic: with the reference = all training
+    points, z_i is identical to `order_statistic_rows`' median-over-D, so no behaviour is invented.
+    """
+    g = build_grid(m=5, per_segment=12)
+    a = honest_assignment(5, 12)
+    full = {r["segment"]: r for r in do.order_statistic_rows(g, a) if not r["pooled"]}
+    sampled = {r["segment"]: r for r in
+               do.sampled_order_statistic_rows(ref_grid_from(g), counted_from(g, a, 5))
+               if not r["pooled"]}
+    for seg, r in full.items():
+        assert sampled[seg]["median_over_D"] == pytest.approx(r["median_over_D"])
+        assert sampled[seg]["t"] == r["t"] and sampled[seg]["n_t"] == r["n_t"]
+        assert sampled[seg]["p_value"] == pytest.approx(r["p_value"])
+
+
+def test_sampled_true_order_beats_null_fabricated_does_not():
+    g = build_grid(m=5, per_segment=12)
+    ref = ref_grid_from(g)
+    true_rows = do.sampled_order_statistic_rows(ref, counted_from(g, honest_assignment(5, 12), 5))
+    fake_rows = do.sampled_order_statistic_rows(ref, counted_from(g, scrambled_assignment(5, 12), 5))
+    true_pooled = [r for r in true_rows if r["pooled"]][0]
+    fake_pooled = [r for r in fake_rows if r["pooled"]][0]
+    assert true_pooled["p_value"] < 1e-9 and true_pooled["t_over_nt"] == 1.0
+    assert fake_pooled["p_value"] > 0.05
+    assert fake_pooled["t_over_nt"] < true_pooled["t_over_nt"]
+
+
+def test_sampled_check_clears_true_order_and_flags_fabricated():
+    g = build_grid(m=5, per_segment=12)
+    ref = ref_grid_from(g)
+    honest = checks.sampled_data_order_check(ref, counted_from(g, honest_assignment(5, 12), 5),
+                                             alpha_level=0.05)
+    fake = checks.sampled_data_order_check(ref, counted_from(g, scrambled_assignment(5, 12), 5),
+                                           alpha_level=0.05)
+    assert not any(r.flagged for r in honest)
+    assert sum(r.flagged for r in fake) >= 4
+    assert all(r.name == "data_order" for r in honest + fake)

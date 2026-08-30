@@ -1,8 +1,8 @@
 """Unit tests for the Appendix A orchestrator (potd/verify.py) -- pure logic, no training.
 
 The end-to-end accept/reject behaviour on real transcripts is a claim test
-(tests/claims/test_verify_claims.py); here we pin the invariant, the 4b skipped-sentinel, the sigma
-sampling, the window shape, and the report row structure.
+(tests/claims/test_verify_claims.py); here we pin the invariant, the sigma sampling, the window
+shape, and the report row structure.
 """
 
 from __future__ import annotations
@@ -11,10 +11,7 @@ import ast
 import inspect
 
 from potd import verify as verify_mod
-from potd.verify import (
-    DATA_ORDER_CHECK, VerifyReport, data_order_results, window_checkpoints,
-    _sample_extra_segments,
-)
+from potd.verify import VerifyReport, window_checkpoints, _sample_extra_segments
 from potd.checks import CheckResult
 from potd.cost import ComputeLedger
 
@@ -28,18 +25,6 @@ def test_verify_never_reads_provenance():
     tree = ast.parse(inspect.getsource(verify_mod))
     accessed = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
     assert "provenance" not in accessed
-
-
-def test_data_order_results_skipped_sentinel():
-    """run=False (a re-verification aimed at another step): a not-run sentinel that leaves Q
-    untouched and lets the orchestrator list 4b in `steps_skipped`. The real run=True path (one
-    grid regrouped by the claimed order) is exercised end to end in the claim tests."""
-    res = data_order_results(None, None, alpha=1.0, device="cpu")
-    assert len(res) == 1
-    r = res[0]
-    assert r.name == DATA_ORDER_CHECK
-    assert r.flagged is False and r.segment is None
-    assert r.detail["status"] == "skipped" and r.detail["step"] == "4b"
 
 
 def test_sample_extra_segments_deterministic_and_disjoint():
@@ -73,7 +58,7 @@ def _report(verdict, results, **kw):
     led.set_prover_tokens(100)
     return VerifyReport(
         verdict=verdict, Q=kw.get("Q", [1, 2]), results=results, reason=kw.get("reason", []),
-        cost=led, steps_run=["1"], steps_skipped=["4b"],
+        cost=led, steps_run=["1"], steps_skipped=[],
         final_weights_ok=kw.get("fw", True), init_ok=kw.get("io", True),
     )
 

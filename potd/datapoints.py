@@ -262,19 +262,27 @@ def partition(
                      unused=np.ascontiguousarray(unused))
 
 
-def sample_subset(indices: np.ndarray, alpha: float, seed: bytes, *, tag: bytes) -> np.ndarray:
-    """A deterministic alpha-fraction sample of `indices`.
+def sample_subset(indices: np.ndarray, alpha: float, seed: bytes, *, tag: bytes,
+                  count: int | None = None) -> np.ndarray:
+    """A deterministic sample of `indices` -- an alpha-fraction, or an exact `count`.
 
     Appendix A step 4a requires the sampled validation points to be "consistent across
-    all checkpoints", so sampling is a pure function of (tag, alpha, indices) -- never of
+    all checkpoints", so sampling is a pure function of (tag, alpha/count, indices) -- never of
     wall-clock or process state.
+
+    `count` overrides `alpha`: exactly min(count, len(indices)) points are drawn. This is what the
+    Appendix-B data-order reference D_t needs -- a fixed alpha*k random-training sample drawn from
+    the whole training set, not an alpha-fraction of it (which would be alpha*n, m times larger).
     """
-    if not 0.0 < alpha <= 1.0:
-        raise ValueError(f"alpha must be in (0, 1], got {alpha}")
     idx = np.asarray(indices, dtype=np.int64)
-    if alpha == 1.0:
-        return idx
-    k = max(1, int(round(alpha * idx.size)))
+    if count is not None:
+        k = max(1, min(int(count), idx.size))
+    else:
+        if not 0.0 < alpha <= 1.0:
+            raise ValueError(f"alpha must be in (0, 1], got {alpha}")
+        if alpha == 1.0:
+            return idx
+        k = max(1, int(round(alpha * idx.size)))
     perm = seeds.permutation(seeds._subseed(seed, tag), idx.size)
     return np.ascontiguousarray(np.sort(idx[perm[:k]]))
 

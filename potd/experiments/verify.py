@@ -117,7 +117,7 @@ def run(
     for label, t in ((HONEST_A, a), (GLUED, glued)):
         reports[label] = verify_mod.verify(
             t, thresholds=thresholds, epsilon=epsilon, replicates=reps, prepared=prepared,
-            alpha=alpha, beta=beta, sigma=sigma, p=p, run_4b=True,
+            alpha=alpha, beta=beta, sigma=sigma, p=p,
         )
 
     # -- tables ---------------------------------------------------------------------------

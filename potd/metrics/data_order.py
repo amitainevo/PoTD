@@ -33,7 +33,7 @@ import numpy as np
 from scipy.stats import binomtest
 
 from ..constants import N_T_DEFAULT, ORDER_TEST_C
-from .memorization import VAL_OWNER, LossGrid
+from .memorization import TRAIN_REF_OWNER, VAL_OWNER, LossGrid
 
 # The test's parameters (ORDER_TEST_C, N_T_DEFAULT) and the attack's arms / n_t sweep / flag level
 # (REORDER_KINDS, N_T_SWEEP, ORDER_TEST_ALPHA) all live in potd/constants.py -- named once. This
@@ -118,6 +118,60 @@ def order_statistic_rows(
         if nt == 0:
             continue
         t = int(np.count_nonzero(values[members] > z))
+        p = float(binomtest(t, nt, c, alternative="greater").pvalue)
+        rows.append({
+            "checkpoint": seg, "segment": seg, "n_t": nt, "t": t,
+            "t_over_nt": t / nt, "p_value": p, "median_over_D": z, "pooled": False,
+        })
+        pooled_t += t
+        pooled_n += nt
+
+    pooled_p = (float(binomtest(pooled_t, pooled_n, c, alternative="greater").pvalue)
+                if pooled_n else float("nan"))
+    rows.append({
+        "checkpoint": None, "segment": None, "n_t": pooled_n, "t": pooled_t,
+        "t_over_nt": (pooled_t / pooled_n if pooled_n else float("nan")),
+        "p_value": pooled_p, "median_over_D": float("nan"), "pooled": True,
+    })
+    return rows
+
+
+def sampled_order_statistic_rows(
+    ref_grid: LossGrid, counted: list[tuple[int, np.ndarray]], *,
+    n_t: int | None = N_T_DEFAULT, c: float = ORDER_TEST_C,
+) -> list[dict]:
+    """The App-B test with `z_i` **estimated by sampling** (`05-init-and-data-order.md:47`).
+
+    This is the *verification* form (Appendix A.1): instead of the exact median over all of D at
+    every checkpoint (`order_statistic_rows`, which the phase-4a experiment uses to sweep candidate
+    orders), `z_i` is the median over a small random-training reference D_t -- A.1's "losses on
+    random training points: alpha*k" row -- so step 4b costs O(alpha*n), not O(alpha*n*m).
+
+    `ref_grid` holds the D_t reference (owner TRAIN_REF_OWNER) plus D_v, at every closing checkpoint;
+    `counted` is a list of `(segment i, pi_dm)` where `pi_dm` are the claimed Pi_i points' dM(., W_i),
+    lifted from step 4a's windowed grid (no new forward passes for the count). Returns per-segment
+    plus one pooled row, in the same shape as `order_statistic_rows`.
+    """
+    ref_dM = ref_grid.delta_memorization()                  # (C, P); nan only before a boundary
+    ref_mask = ref_grid.mask(TRAIN_REF_OWNER)
+    ckpts = {int(x) for x in ref_grid.checkpoints}
+    rows: list[dict] = []
+    pooled_t = pooled_n = 0
+
+    for seg, pi_dm in counted:
+        if seg not in ckpts:                                # no W_seg in the reference grid
+            continue
+        ref_vals = ref_dM[ref_grid.column_index(seg)][ref_mask]
+        ref_vals = ref_vals[np.isfinite(ref_vals)]
+        pi = np.asarray(pi_dm, dtype=np.float64)
+        pi = pi[np.isfinite(pi)]
+        if ref_vals.size == 0 or pi.size == 0:
+            continue
+        if n_t is not None:
+            pi = pi[_subsample(np.arange(pi.size), int(n_t))]
+        z = float(np.median(ref_vals))                      # z_i = sampled median over D_t
+        nt = int(pi.size)
+        t = int(np.count_nonzero(pi > z))
         p = float(binomtest(t, nt, c, alternative="greater").pvalue)
         rows.append({
             "checkpoint": seg, "segment": seg, "n_t": nt, "t": t,

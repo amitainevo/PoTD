@@ -48,14 +48,43 @@
 > Nothing may be added to that list without asking first. A deviation makes our numbers
 > non-comparable to the paper's, which is the whole point of the exercise.
 
-Last updated: 2026-08-26 — **Phase 5 step 4b wired live: the Appendix-B data-order test is no longer
+Last updated: 2026-08-30 — **Phase 5 step 4a shares one D_v grid, and `run_4b` is gone (4b always
+runs).** Step 4a was already ±β-windowed (Appendix A step 4a, β=2), but it re-evaluated the *same* D_v
+sample inside every segment's window (~18×) — D_v was exactly half of 4a's cost. Appendix A says D_v is
+"the same sample at every checkpoint," so each segment now evaluates only its own `Π_i` over the window
+and **splices D_v from the single all-checkpoints reference grid** (`mem.combine_with_val`,
+`evaluate(include_val=False)`); the splice is bit-identical (same tag/α/seed), so the diagonal test, λ
+and 4b are unchanged. Separately, the `run_4b` flag (a leftover from before 4b was implemented) is
+**removed** — Phase 5 always runs step 4b; the obsolete full-grid `data_order_results` sentinel path is
+deleted. **Cost: 4a ≈ 318.5 % → 159.3 %; total 400 %/450 % → 241 %/291 %** at α=1.0 (4a 159.3, 4b 35.2,
+4d 35.2, step 6 11.1/61.1). Verdicts unchanged (all 9 verify claims green — honest **accept**, glued
+**reject**, every attack caught by its attributed step; C19–C21 now also run 4b). Statistic-preserving +
+more faithful to Appendix A — **no new §5b deviation**; finding **F15** extended. 319 unit+smoke (was
+318: +2 `combine_with_val`, −1 removed 4b-sentinel test). Across both sessions the Verifier is
+**≈ 1033 %/1083 % → 241 %/291 %** at α=1.0. — Earlier (2026-08-27): **Phase 5 step 4b now matches the
+paper's A.1 cost relation: `z_i` is estimated by sampling.** The verification's data-order test was importing the phase-4a *experiment's*
+full grid (every training point at every checkpoint, α·n·(m+1) — 4b ≈ 669 %, ~(m+1)/2 ≈ 9.5× over
+budget). But App-B defines `z = median_{d∈D} ΔM(d,W_i)` *"(estimated by sampling)"* and A.1 budgets it
+as the small **"random training points: α·k"** row inside `4α·n·s/3` (`06-combined-protocol.md:54-72`).
+So `verify` now builds a small random-training reference **D_t** (α·k points, one segment's worth, at
+every checkpoint — `mem.evaluate(train_ref=…)`, owner `TRAIN_REF_OWNER`), takes `z_i` = its median, and
+lifts the count `t_i` from step 4a's windowed `Π_i` (no new passes); D_v is evaluated **once** (in the
+reference grid, charged to 4d). `checks.sampled_data_order_check` / `data_order.sampled_order_statistic_rows`.
+**Cost: 4b ≈ 669 % → ≈ 35 %; total ≈ 1033 %/1083 % → 400 %/450 %** at α=1.0 (4a 318.5, 4b 35.2, 4d 35.2,
+step 6 11.1/61.1) — every step-4 inference term is now O(α·n), matching A.1 (at α=0.01 the step-4 term is
+≈ 3.9 %, ~A.1's 1.3 %; the residual is the ±β window on 4a, a separate β knob). Verdicts unchanged (honest
+**accept** 0 FP, glued **reject**, `data_order` still flags only spliced segments — C22/C23 green). A
+**faithfulness alignment** (we were over-computing an exact median the paper never asks for), re-measured —
+**no new §5b deviation**; the *phase-4a experiment* keeps its full grid (it sweeps candidate orders — the
+sampled form is verification-only). Finding **F15**. 318 unit+smoke (was 314) + verify claims green.
+— Earlier: **Phase 5 step 4b wired live: the Appendix-B data-order test is no longer
 a skeleton in the combined protocol.** `verify.data_order_results` computes the Verifier's own
 α-sample-of-D LossGrid, regroups it by the *claimed* order (never provenance), and delegates to the
 phase-4a `checks.data_order_check`; the phase-5 demo enables it (`run_4b`) and the ledger charges its
 own forward passes to step 4b. Honest **accepted**, data-order 0 FP; glued **rejected** with
-`data_order` independently flagging 7/9 spliced segments (F13 slip on 2). Cost rises to
-**≈ 1033 % / 1083 %** at α=1.0 (4b's full grid is ≈ 669 %, the largest single term; was ≈ 365 % / 415 %
-with 4b skipped). 9 verify claim tests now (new **C23**), 303 unit+smoke unchanged, all green. This is
+`data_order` independently flagging 7/9 spliced segments (F13 slip on 2). Cost was
+**≈ 1033 % / 1083 %** at α=1.0 (4b's full grid ≈ 669 %; now superseded by the sampled form above).
+9 verify claim tests (new **C23**), all green. This was
 the last open test-tier piece; the reduced/paper GPU runs remain deferred (`docs/FULL-SCALE.md`).
 — Earlier: **Phase 4b done: the §4.3 fixed-initialization pin vs the init-spoofing
 attack** (T11, 4b). The Verifier recomputes `W_0 = G_r(s)` and rejects any claimed init that differs
@@ -107,8 +136,10 @@ follow-ups remain deferred to G7.
 | 5 | Appendix A combined protocol | all | **done** (test tier) |
 | — | reduced-tier and paper-tier runs | all | **not started** (no GPU spent yet) |
 
-Test suite: **303 unit+smoke** (252 + Phase-4a's 33 + Phase-4b's 18: `test_fake_init.py` 7,
-`test_init_check.py` 8, `test_figures.py` +3 init_deviation) in ~10 s plus the claim tests, laptop CPU.
+Test suite: **319 unit+smoke** (303 core — 252 + Phase-4a's 33 + Phase-4b's 18 — plus the
+Phase-5-analysis detection-power's 11 and step-4 cost work's 5: `test_data_order.py` +3
+sampled-reference, `test_datapoints.py` +1 `count`, `test_memorization.py` +2 `combine_with_val`,
+−1 removed 4b-skip-sentinel) in ~11 s plus the claim tests, laptop CPU.
 `.venv/bin/python -m pytest tests -q`. **Phase 2 now runs at m=18** (warmup = 1 segment), so its
 **20 memorization claim tests take ~11 min** and the claim suite is correspondingly slower than the
 old m=8 timing. **Phase 3 adds 10 claim tests** (~9 min: it trains runs A+B at m=18 and computes two
@@ -509,12 +540,15 @@ directory also holds `init_deviation.csv`, `checks.csv`, `confusion*.csv`, `unio
 Phase 5 runs the whole Verifier — Appendix A steps 1–7 plus the A.1 compute ledger — on its own
 self-contained transcripts (a fresh honest run A, a held-out run B differing only in `s_rand`, and
 one glue attack it builds itself); it never re-runs another phase's experiment. Step 3 recomputes the
-init `G_r(s)`; 4a/4c are the §4.2 memorization diagonal and λ bound; 4b is the §4.3 data-order test,
-**now wired live** to the phase-4a machinery (`checks.data_order_check` on the Verifier's own
-α-sample-of-D LossGrid regrouped by the *claimed* order, charged its own forward passes to step 4b —
-the minimal ±β 4a grids cover only Π_i and D_v, not all of D, so 4b pays for its own grid); 4d/4e are
-the §4.1 val-loss and weight-change checks; step 5 adds σ=2 random segments to Q; step 6 retrains Q
-and scores Eq. 1 vs ε.
+init `G_r(s)`; 4a/4c are the §4.2 memorization diagonal and λ bound (4a evaluates only each segment's
+Π_i over the ±β window and splices D_v from the shared reference grid — `mem.combine_with_val` — so D_v
+is not re-evaluated per window); 4b is the §4.3 data-order test (`checks.sampled_data_order_check`:
+`z_i = median ΔM` over a small random-training reference D_t — App-B's *"estimated by sampling"*, A.1's
+`α·k` row — with the count lifted from step 4a's windowed Π_i, never provenance); 4d/4e are the §4.1
+val-loss and weight-change checks (4d's val-loss trajectory reads the same reference-grid D_v). **A
+single D_v grid, built once at all checkpoints, serves 4a/4b/4c/4d** (Appendix A's "the same sample at
+every checkpoint"). Every phase-5 verification runs the whole of step 4 (the `run_4b` flag was removed);
+step 5 adds σ=2 random segments to Q; step 6 retrains Q and scores Eq. 1 vs ε.
 Thresholds are the same held-out calibration on run B the phase experiments use (`val_loss_continuity`
 → 19.32, `weight_displacement` → 8.87, `subtraction_bound` λ → 0.5 — the last coincides with the
 constant, **caveat C13**). ε = 1e-6.
@@ -543,23 +577,84 @@ per attack built on the same A/B, verified with the demo's thresholds):
   retraining a σ-sampled segment.** C21's attacked segment 6 was reached purely through the σ=2 draw
   {6, 7} with **no cheap check flagging it**: the concrete case for Appendix A's expensive step-6
   random spot-check (finding F4).
-- **Cost (Appendix A.1) — reported, never rescaled to the paper.** At **α = 1.0** (the corpus is tiny,
-  so the Verifier measures every sampled point) the Verifier's compute is **≈ 1033 % of training** on
-  the honest transcript and **≈ 1083 %** on the glued one. **Step 4b, now wired live, is the single
-  largest term (≈ 669 %):** its data-order test needs the median of ΔM over the whole claimed D at
-  every closing checkpoint, so it computes its own α-sample-of-D grid (86,640 forward passes = 19
-  checkpoints × 4,560 datapoints) on top of step 4a's ±β windows (≈ 319 %). The honest↔glued gap is
-  still step-6 retraining (FLOPs 3.38e12 vs 0.61e12) — the rejected transcript pays more because its
-  larger |Q| retrains segments 10–18. All far above the paper's 1.3 % (which assumes α = 0.01 and
-  |Q| ≪ m); the number is the actual compute the Verifier demanded, reported honestly (raw FLOP ledger
-  in `verify_cost.csv`), not a comparison to the article. (Before 4b was wired the figures were
-  ≈ 365 % / 415 %; at the paper's α = 0.01 the 4b grid, like 4a's, is 1 % the size, so its ≈ 669 %
-  would fall to a few percent.)
+- **Cost (Appendix A.1) — reported, never rescaled to the paper; now matches A.1's `4α·n·s/3`
+  relation.** At **α = 1.0** the Verifier's compute is **≈ 241 % of training** on the honest transcript
+  and **≈ 291 %** on the glued one, split **4a 159.3 %, 4b 35.2 %, 4d 35.2 %, step 6 11.1 % / 61.1 %**.
+  A **single D_v grid, computed once at all checkpoints**, feeds every step — Appendix A's "the same
+  sample at every checkpoint." (i) Step 4b estimates `z_i = median_{d∈D} ΔM(d,W_i)` **by sampling**
+  (App-B, `05-init-and-data-order.md:47`) from that grid's small random-training reference D_t (α·k = one
+  segment's worth, 35.2 % = 669 %/19), with the count `t_i` lifted from step 4a's windowed Π_i (no extra
+  passes). (ii) Step 4a evaluates only each segment's own Π_i over the ±β window and **splices that shared
+  D_v in** (`mem.combine_with_val`) instead of re-evaluating D_v per window — halving 4a (318.5 % → 159.3 %).
+  (iii) Step 4d's val-loss trajectory reads the same D_v (charged once). So every step-4 inference term is
+  O(α·n) — A.1's single `4α·n·s/3` line, not a full α·n·(m+1) matrix. The honest↔glued gap is still step-6
+  retraining (the rejected transcript's larger |Q| retrains segments 10–18). At the paper's α = 0.01 the
+  step-4 term is ≈ 2.4 % (~A.1's 1.3 %). Reported honestly (raw FLOP ledger in `verify_cost.csv`), never
+  compared to the article. **Earlier iterations:** the original full-grid step 4b was ≈ 669 % (total
+  ≈ 1033 %/1083 %); sampling `z_i` cut it to ≈ 35 % (total 400 %/450 %); sharing the D_v grid then halved
+  4a to reach the numbers above — see finding F15.
 - **Faithful to the no-provenance rule.** Every verdict is reached without reading
   `transcript.provenance`; only the evaluation harness reads it, and it agrees with the Verifier.
 
 Result CSVs in `results/test/phase5-verify/`: `verify_checks.csv`, `verify_verdict.csv`,
 `verify_cost.csv`, `union_detection.csv`, `confusion*.csv`.
+
+### Analysis — detection probability vs α, the Verifier sampling fraction (m=18, 8 seeds × 16 subsamples)
+
+A **measurement of our own runs** (the D7 category — like the confusion tables — **not** a new method,
+**no new §5b deviation**), asked for by the user: how each defense's probability of *catching* an
+attack depends on **α = `protocol.alpha`**, the fraction of the claimed data the Verifier computes
+losses on (App G.3; paper default 0.01). Not a phase; `experiments/detection_power.py`,
+`potd experiment detection_power`. The economy is phase-4a's: **one full LossGrid per transcript,
+sub-sampled per α** (no per-α forward pass — every α-dependent statistic is a pure function of the
+grid's rows), so the whole sweep is NumPy after the grids. Detection at each (scenario, check, α) is a
+mean over **8 training seeds × 16 random α-subsamples** (128 Bernoulli trials/point, Wilson bands);
+thresholds are **recalibrated at each α** on a held-out run B subsampled at the same α. **Recall (FN)
+and the honest FPR are reported together** — the whole point, since a check with high recall at tiny α
+is worthless if its FPR is equally high. α swept over a log grid (`n_t ∈ {1,2,4,8,15,30,60,120,240}`).
+
+| scenario (attack) | detector, and how its recall moves with α | usable operating point |
+|---|---|---|
+| **subtraction** (κ=50%, mid) | `subtraction_bound` (λ): clean power curve **0.00→0.20→0.46→0.63→0.88** (α 0.008→1.0), FPR flat ~0.02 | large α; at the paper's α=0.01 recall ≈ 0.10 |
+| **reorder** (`random_perm`) | `data_order` (App-B): **0.62→0.97 by n_t=4**, plateau ~0.97, but FPR = 1.0 at n_t≤2, <0.05 only at n_t≥15 | α≈0.03–0.06 (n_t=8–15): recall ≥0.97, FPR <0.05 |
+| **interpolation** (`shared_init`) | `memorization_diagonal`: recall ~0.98 at **all** α, FPR 0.73→0.05 as α rises | large α (recall trustworthy only once FPR falls) |
+
+- **The FPR panel is load-bearing, not decoration.** At tiny α every check posts a spuriously high
+  "recall" *only because its FPR is equally high* — a 1-point-per-segment diagonal argmax (or a
+  Binom(n_t=1) test) flags honest and tampered alike. `memorization_diagonal`'s recall on κ=50%
+  subtraction *falls* 0.67→0.00 as α grows while its FPR falls 0.73→0.05 in lockstep: it is **blind**
+  to bimodal subtraction (phase-3 F.4), and the low-α signal is noise. `data_order`'s FPR crashing
+  from 1.0 to <0.05 between n_t=4 and n_t=15 is the same story — the true order cannot beat a 1–2 point
+  binomial either.
+- **The defenses genuinely differ** (the user's "graph per defense + joint"): λ is a smooth power
+  curve; `data_order` is the most **sample-efficient** (near-max recall by n_t=4, once its FPR settles);
+  `memorization` catches interpolation robustly (recall 0.98, FPR 0.05 at α=1) but is blind to κ=50%
+  subtraction. The **joint** (union of the cheap checks) is a distinct curve per attack — subtraction's
+  is a U (low-α noise → λ recovery to 0.88), reorder/interp ride high.
+- **The retraining backstop (step 6) is α-independent and 1.00** for the two attacks re-execution can
+  catch (subtraction, interpolation) — the guaranteed catch the cheap checks let you *skip* when α is
+  large enough; **n/a for reorder** (a pure relabelling is not encoded in the manifest, so re-execution
+  reproduces the honest weights — App-B is the inference-only detector, phase 4a).
+- **Caveat (same species as C3/C8).** At test scale the model+corpus are tiny, so the curves are
+  **qualitative**; the paper-faithful curve (real α=0.01 regime, 20 seeds, GPT-2) is a full-scale item.
+  The threshold-calibration and sample-size effects that make the low-α FPR large are exactly what a
+  scaled run would tighten. The κ / attack-arm are fixed for the headline (κ=50% is App-F.4's bimodal
+  middle); the CSV records all of it, so per-κ / per-arm views are one re-render away.
+- **Resource ledger (the user's requirement), `resources.csv`.** Per (seed, scenario, step): wall-time,
+  peak RSS, FLOPs (via `cost.py`'s per-token rate), and a nominal cost. Total **56 min / ~3.0e15 FLOP /
+  $0.09 nominal** on laptop CPU (8 seeds). The grids are **compute-bound** (~131 s each — the model's
+  large vocab projection is ~20M FLOP/token), so `grid_A`+`grid_B` are the irreducible ~262 s/seed;
+  `grid_attacked` is built by **splicing only the checkpoints the attack changed** into a copy of
+  grid_A (subtraction 138 s→7 s; verified bit-identical to a full recompute). The run is **strictly
+  sequential** (no parallelism — local CPU), **overwrites each seed's transcripts** (disk peaks at one
+  seed), frees grids/models with `gc.collect()` each iteration, aggregates as flat running counts, and
+  **checkpoints the CSVs after every seed**. Peak RSS **plateaus** at ~0.98–1.07 GiB across the 8 seeds
+  (the `resource_breakdown` figure's right panel) — the frees hold, memory does not explode.
+
+Figures (`results/test/analysis-detection_power/figures/`): `detection_vs_alpha-{subtraction,reorder,
+interpolation}` (per-defense recall + joint + backstop, twin FPR panel), `detection_joint` (the three
+scenarios' joint overlaid), `resource_breakdown`. CSVs: `detection_power.csv`, `detection_joint.csv`,
+`resources.csv`. 11 unit tests (`tests/unit/test_detection_power.py`); `test_figures.py` skip-set +3.
 
 ### Findings worth carrying forward
 
@@ -665,6 +760,28 @@ Result CSVs in `results/test/phase5-verify/`: `verify_checks.csv`, `verify_verdi
   demonstration of Appendix D's hardness argument. The attack leaves the honest tail intact, so the
   §4.1 weight/loss checks on the interior segments are genuinely honest and step 3 is the sole
   isolating detector.
+- **F15.** **The App-B data-order test is O(α·n) in verification when `z_i` is estimated by sampling —
+  the paper's A.1 relation — not O(α·n·m).** App-B's reference `z = median_{d∈D} ΔM(d,W_i)` is qualified
+  *"(estimated by sampling)"* (`05-init-and-data-order.md:47`), and A.1 budgets it as the small "random
+  training points: α·k" row inside the single step-4 term `4α·n·s/3` (≈ 1.3 % at α=0.01). The
+  *verification* tests **one claimed order**, so it needs only a small random-training reference D_t
+  (α·k, at every checkpoint) for `z_i` and lifts the count from step 4a's windowed Π_i. Building instead
+  the phase-4a *experiment's* full grid — every training point at every checkpoint, α·n·(m+1) — cost
+  ≈ 669 % (≈ (m+1)/2 ≈ 9.5× over budget): that grid is inherent to the **experiment**, which sweeps
+  *many* candidate orders by regrouping one grid, but is wasted in the verification. Estimating `z_i` by
+  sampling brings step 4b to ≈ 35 % and the whole Verifier to ≈ 400 %/450 % at α=1.0, every step-4
+  inference term O(α·n). The sampled `z_i` is the exact median when the reference is the whole training
+  set (`test_data_order.py`), so this is a faithfulness alignment, not a method change — reference stays
+  median-over-D_train (never D_v, which would break the Binom(½) self-calibration); the experiment keeps
+  its full grid.
+  **The same "compute D_v once" principle then halves step 4a.** Step 4a is already ±β-windowed
+  (Appendix A step 4a, β=2 — not a full grid), but it re-evaluated the *same* D_v sample inside every
+  segment's window (~18×), so D_v was exactly half of 4a's 318.5 %. Since Appendix A says D_v is "the
+  same sample at every checkpoint," each segment now evaluates only its own Π_i and splices D_v from the
+  single all-checkpoints reference grid (`mem.combine_with_val`, bit-identical splice) — **4a 318.5 % →
+  159.3 %, total 241 %/291 %** at α=1.0. So a single D_v grid feeds 4a/4b/4c/4d, D_v paid once. (Also:
+  the `run_4b` flag — a leftover from before 4b existed — was removed; phase-5 verification always runs
+  step 4b.)
 
 ---
 
@@ -912,6 +1029,7 @@ roughly 5× an A40 here — worth reconsidering whether the reduced tier is need
 | `results/test/phase1a-glue/` | displacement, val_loss, checks, retraining, confusion, union_detection |
 | `results/test/phase1b-addition/` | + configs.csv (per-arm parameters) |
 | `results/test/phase2-memorization/` | + memorization_matrix.csv, diagonal.csv, decay.csv |
+| `results/test/analysis-detection_power/` | detection-vs-α analysis: detection_power.csv, detection_joint.csv, resources.csv (its transcripts are overwritten each seed and cleaned at the end — nothing to keep) |
 | `results/<tier>/<phase>/figures/` | paper-style PNGs, regenerated by `potd figures` in seconds |
 
 `transcripts/` and `results/` are gitignored. Every one is reproducible from the commands in §9;

@@ -34,6 +34,13 @@ from . import losses as loss_metrics
 VAL_OWNER = 0  # `owner` value marking a datapoint as belonging to D_v rather than a segment
 VAL_TAG = b"verifier/D_v"
 
+# The Appendix-B data-order reference D_t: a random-training sample (drawn from the whole training
+# set) whose median dM(., W_i) is the paper's `z = median_{d in D} dM(d, W_i)`, "estimated by
+# sampling" (05-init-and-data-order.md:47; A.1's "losses on random training points: alpha*k" row).
+# Owner -1 keeps it out of both the segments (>= 1) and D_v (0).
+TRAIN_REF_OWNER = -1
+TRAIN_REF_TAG = b"verifier/D_t"
+
 
 def segment_tag(segment: int) -> bytes:
     return b"verifier/segment/%d" % segment
@@ -58,7 +65,7 @@ class LossGrid:
     # -- structure --------------------------------------------------------------------
     @property
     def segments(self) -> list[int]:
-        return sorted({int(o) for o in self.owner if o != VAL_OWNER})
+        return sorted({int(o) for o in self.owner if o >= 1})  # excludes D_v (0) and D_t (-1)
 
     def column_index(self, checkpoint: int) -> int:
         hits = np.flatnonzero(self.checkpoints == checkpoint)
@@ -142,6 +149,8 @@ def evaluate(
     segments: list[int] | None = None,
     checkpoints: list[int] | None = None,
     device: str | None = None,
+    train_ref: int | None = None,
+    include_val: bool = True,
     progress: bool = False,
 ) -> LossGrid:
     """Compute the Verifier's loss grid: one forward pass per checkpoint over all sampled points.
@@ -149,12 +158,20 @@ def evaluate(
     The samples are pure functions of the seed (Appendix A step 4a: the validation sample must be
     "consistent across all checkpoints"), so the same datapoints are compared at every checkpoint
     and dM measures a change in the model rather than a change in the sample.
+
+    `train_ref`, when set, adds a random-training reference D_t of that many points (owner
+    TRAIN_REF_OWNER), drawn from the whole training set -- the Appendix-B data-order reference. Pass
+    `segments=[]` to build a D_t (+ D_v) reference grid without any per-segment Pi samples.
+
+    `include_val=False` omits the D_v sample -- for a Pi_i-only windowed grid whose val baseline is
+    spliced from a shared D_v grid via `combine_with_val`, so D_v is evaluated once (Appendix A: "the
+    same sample at every checkpoint") rather than re-evaluated inside every segment's window.
     """
     spec = prepared.spec
     device = device or spec.train.device
     alpha = spec.protocol.alpha if alpha is None else alpha
     part = prepared.partition
-    segments = segments or list(range(1, part.num_segments + 1))
+    segments = list(range(1, part.num_segments + 1)) if segments is None else segments
     if checkpoints is None:
         checkpoints = sorted(r.index for r in transcript.records)
     checkpoints = sorted(checkpoints)
@@ -166,9 +183,15 @@ def evaluate(
                                         tag=segment_tag(seg))
         ids.append(sample)
         owners.append(np.full(sample.size, seg, dtype=np.int64))
-    val_sample = datapoints_mod.sample_subset(part.val, alpha, prepared.seed, tag=VAL_TAG)
-    ids.append(val_sample)
-    owners.append(np.full(val_sample.size, VAL_OWNER, dtype=np.int64))
+    if include_val:
+        val_sample = datapoints_mod.sample_subset(part.val, alpha, prepared.seed, tag=VAL_TAG)
+        ids.append(val_sample)
+        owners.append(np.full(val_sample.size, VAL_OWNER, dtype=np.int64))
+    if train_ref is not None:
+        ref_sample = datapoints_mod.sample_subset(
+            part.training_indices(), alpha, prepared.seed, tag=TRAIN_REF_TAG, count=int(train_ref))
+        ids.append(ref_sample)
+        owners.append(np.full(ref_sample.size, TRAIN_REF_OWNER, dtype=np.int64))
 
     datapoints = np.concatenate(ids)
     owner = np.concatenate(owners)
@@ -188,6 +211,26 @@ def evaluate(
                   f"({row + 1}/{len(checkpoints)})", flush=True)
     return LossGrid(checkpoints=np.array(checkpoints, dtype=np.int64), datapoints=datapoints,
                     owner=owner, losses=grid, alpha=alpha)
+
+
+def combine_with_val(pi_grid: LossGrid, val_grid: LossGrid) -> LossGrid:
+    """A per-segment Pi_i-only grid plus `val_grid`'s D_v columns at the same checkpoints.
+
+    Lets step 4a reuse a single D_v grid (evaluated once at all checkpoints) instead of re-evaluating
+    D_v inside every segment's window -- Appendix A's "the same sample at every checkpoint". The
+    spliced D_v is bit-identical to an in-grid D_v (same tag/alpha/seed), so `memorization`, the
+    diagonal test and the lambda bound are unchanged. `val_grid` must cover `pi_grid`'s checkpoints.
+    """
+    dv = val_grid.mask(VAL_OWNER)
+    rows = [val_grid.column_index(int(c)) for c in pi_grid.checkpoints]
+    dv_losses = val_grid.losses[np.ix_(rows, np.flatnonzero(dv))]
+    return LossGrid(
+        checkpoints=pi_grid.checkpoints,
+        datapoints=np.concatenate([pi_grid.datapoints, val_grid.datapoints[dv]]),
+        owner=np.concatenate([pi_grid.owner, val_grid.owner[dv]]),
+        losses=np.concatenate([pi_grid.losses, dv_losses], axis=1),
+        alpha=pi_grid.alpha,
+    )
 
 
 # ---------------------------------------------------------------------------------------

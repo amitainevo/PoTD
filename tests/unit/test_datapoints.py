@@ -222,3 +222,19 @@ def test_alpha_out_of_range_raises(alpha):
     seed = seeds.seed_from_dataset(seeds.hash_datapoints([b"x"]), 0)
     with pytest.raises(ValueError):
         datapoints_mod.sample_subset(np.arange(10), alpha, seed, tag=b"t")
+
+
+def test_count_draws_exactly_that_many_and_overrides_alpha():
+    """The Appendix-B D_t reference needs a fixed alpha*k sample of the whole training set, not an
+    alpha-fraction of it -- so `count` overrides `alpha` and does not honour the alpha==1 shortcut."""
+    seed = seeds.seed_from_dataset(seeds.hash_datapoints([b"x"]), 0)
+    indices = np.arange(1000)
+    a = datapoints_mod.sample_subset(indices, 1.0, seed, tag=b"D_t", count=25)
+    b = datapoints_mod.sample_subset(indices, 1.0, seed, tag=b"D_t", count=25)
+    assert a.size == 25 and np.array_equal(a, b)               # exact size, deterministic
+    assert set(a.tolist()) <= set(indices.tolist())
+    # count above the population size is clamped to it (never raises, never pads)
+    assert np.array_equal(
+        datapoints_mod.sample_subset(np.arange(10), 0.5, seed, tag=b"D_t", count=1000),
+        np.arange(10),
+    )
